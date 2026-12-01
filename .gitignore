@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.openai/site-workflow/
+.openai/*.local.json
+*.tar.gz
+playwright-report/
+test-results/
