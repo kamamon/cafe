@@ -59,14 +59,14 @@
         <div class="day-track" aria-hidden="true"><div id="dayProgress"></div></div>
 
         <section class="service-panel" aria-label="現在の注文">
-          <div class="service-heading"><span id="phaseLabel" class="phase-label">開店準備</span><span class="service-heading-note">TODAY'S SERVICE</span></div>
+          <div class="service-heading"><span id="phaseLabel" class="phase-label">開店準備</span><span id="loanStatus" class="service-heading-note loan-heading">借入 ¥36,000</span></div>
           <div id="orderList" class="order-list"></div>
         </section>
 
         <nav class="tool-rail" aria-label="お店の管理">
           <button id="ordersButton" class="tool-button" title="注文一覧" aria-label="注文一覧"><svg class="icon" aria-hidden="true"><use href="#icon-receipt"/></svg><span>注文</span></button>
           <button id="inventoryButton" class="tool-button" title="在庫" aria-label="在庫を確認"><svg class="icon" aria-hidden="true"><use href="#icon-box"/></svg><span>在庫</span></button>
-          <button id="managementButton" class="tool-button" title="経営・発注" aria-label="経営と発注"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>経営</span></button>
+          <button id="managementButton" class="tool-button" title="経営・ローン・雇用" aria-label="経営・ローン返済・バイトの雇用"><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>経営</span></button>
           <div class="tool-rail-divider"></div>
           <button id="soundButton" class="tool-button utility-tool" title="サウンド切り替え" aria-label="サウンドを切り替え" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#icon-sound"/></svg><span>音</span></button>
           <button id="helpButton" class="tool-button utility-tool" title="遊び方" aria-label="遊び方"><svg class="icon" aria-hidden="true"><use href="#icon-help"/></svg><span>ガイド</span></button>
@@ -102,13 +102,13 @@
           <div class="intro-brand"><svg class="icon" aria-hidden="true"><use href="#icon-cup"/></svg><span>KOMOREBI</span></div>
           <p class="intro-kana">喫茶こもれび</p>
           <h1 id="introTitle">あなたの、<br>小さな喫茶店。</h1>
-          <p class="intro-description">一杯を淹れる。お客さまを迎える。<br>今日も、心地よい一日をつくろう。</p>
+          <p class="intro-description">小さな借入から、夢のお店へ。<br>一杯ずつ淹れて、返して、育てよう。</p>
           <div class="intro-steps" aria-label="ゲームの流れ">
-            <div><svg class="icon" aria-hidden="true"><use href="#icon-receipt"/></svg><span>接客する</span></div>
+            <div><svg class="icon" aria-hidden="true"><use href="#icon-receipt"/></svg><span>開業する</span></div>
             <div><svg class="icon" aria-hidden="true"><use href="#icon-chef"/></svg><span>つくる</span></div>
             <div><svg class="icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>お店を育てる</span></div>
           </div>
-          <div class="intro-actions"><button id="continueButton" class="primary" hidden>つづきから遊ぶ</button><button id="startButton" class="primary">お店をはじめる</button></div>
+          <div class="intro-actions"><button id="continueButton" class="primary" hidden>つづきから遊ぶ</button><button id="startButton" class="primary">お店を選んで開業する</button></div>
           <p class="intro-footnote">縦画面で、ゆっくりどうぞ。<span>進み具合は自動で保存されます</span></p>
         </div>
         <div class="intro-corner"><svg class="icon" aria-hidden="true"><use href="#icon-leaf"/></svg><span>OPEN 09:00 — 18:00</span></div>

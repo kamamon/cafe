@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SVGRenderer, SVGObject } from 'three/addons/renderers/SVGRenderer.js';
-import { MENU } from './simulation.js';
+import { MENU, SHOP_SIZES } from './simulation.js';
 
 /** Coordinates are metres. The player faces -Z at yaw zero. */
 export const WORLD_LAYOUT = Object.freeze({
@@ -62,6 +62,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
   const svgLabels = [];
   const customers = new Map();
   const tableVisuals = new Map();
+  let activeTableIds = new Set(SHOP_SIZES.small.tableIds);
+  let activeSizeId = '';
+  const expansionDividers = new Map();
   const lights = [];
   const vector = new THREE.Vector3();
   const direction = new THREE.Vector3();
@@ -143,7 +146,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
     });
     return mesh(geometry, material, x, y, z, parent);
   }
-  function solid(x, z, w, d) { colliders.push({ x, z, w: w / 2, d: d / 2 }); }
+  function solid(x, z, w, d, tableId = null) { colliders.push({ x, z, w: w / 2, d: d / 2, tableId }); }
   function wall(w, h, d, material, x, y, z) {
     const object = box(w, h, d, material, x, y, z);
     occluders.push(object);
@@ -422,13 +425,14 @@ export function createCafeWorld({ canvas, onError } = {}) {
   plant(4.85, 0, -5.7, 1.6); plant(4.8, 0, 5.2, 1.9);
   plant(-4.95, 2.74, 2.5, 0.64); plant(-4.95, 2.74, -2.6, 0.58);
 
-  // Four intimate dining tables with two upholstered chairs each.
-  function chair(x, z, rotation) {
-    const group = new THREE.Group(); group.position.set(x, 0, z); group.rotation.y = rotation; scene.add(group);
+  // Table furniture and its collision bounds are switched together when a shop
+  // opens or expands. A smaller shop has a clearly separated, unused section.
+  function chair(x, z, rotation, parent, tableId) {
+    const group = new THREE.Group(); group.position.set(x, 0, z); group.rotation.y = rotation; parent.add(group);
     roundBox(0.55, 0.1, 0.55, 0.12, palette.terracotta, 0, 0.45, 0, group);
     roundBox(0.57, 0.43, 0.07, 0.12, palette.terracotta, 0, 0.74, -0.25, group).rotation.x = -0.08;
     for (const xx of [-0.2, 0.2]) for (const zz of [-0.2, 0.2]) cylinder(0.025, 0.035, 0.44, palette.walnut, xx, 0.22, zz, group, 8);
-    solid(x, z, 0.49, 0.49);
+    solid(x, z, 0.49, 0.49, tableId);
   }
   const statusColors = { waiting: '#e7b75e', ordered: '#90b79b', eating: '#e4cf9f', paying: '#9dc7b4', arriving: '#e6dbc2', leaving: '#e6dbc2', dirty: '#cc906f' };
   const markerMaterials = {};
@@ -444,21 +448,64 @@ export function createCafeWorld({ canvas, onError } = {}) {
   }
   for (const table of WORLD_LAYOUT.tables) {
     const { id, x, z } = table;
-    cylinder(0.64, 0.64, 0.065, palette.woodLight, x, 0.79, z, scene, 32);
-    cylinder(0.63, 0.6, 0.04, palette.woodEdge, x, 0.744, z, scene, 32);
-    cylinder(0.045, 0.045, 0.67, palette.dark, x, 0.38, z);
-    cylinder(0.33, 0.36, 0.035, palette.dark, x, 0.035, z, scene, 20);
-    shadow(x, z, 0.74, 0.74);
-    chair(x, z - 0.96, 0); chair(x, z + 0.96, Math.PI);
-    solid(x, z, 1.15, 1.15);
-    plant(x + 0.18, 0.825, z - 0.15, 0.34);
-    const number = sign(`${String(id).padStart(2, '0')}`, 0.13, 0.15, x - 0.23, 0.9, z - 0.18, { bg: '#f3e8d2', fg: '#32533f', border: false }); number.rotation.x = -0.14;
-    const plate = cylinder(0.2, 0.16, 0.02, palette.ceramic, x - 0.13, 0.83, z + 0.13, scene, 24); plate.visible = false;
-    const crumbs = new THREE.Group(); crumbs.position.set(x, 0.85, z); scene.add(crumbs); crumbs.visible = false;
+    const furniture = new THREE.Group(); furniture.name = `dining-table-${id}`; scene.add(furniture);
+    furniture.visible = activeTableIds.has(id);
+    cylinder(0.64, 0.64, 0.065, palette.woodLight, x, 0.79, z, furniture, 32);
+    cylinder(0.63, 0.6, 0.04, palette.woodEdge, x, 0.744, z, furniture, 32);
+    cylinder(0.045, 0.045, 0.67, palette.dark, x, 0.38, z, furniture);
+    cylinder(0.33, 0.36, 0.035, palette.dark, x, 0.035, z, furniture, 20);
+    shadow(x, z, 0.74, 0.74, furniture);
+    chair(x, z - 0.96, 0, furniture, id); chair(x, z + 0.96, Math.PI, furniture, id);
+    solid(x, z, 1.15, 1.15, id);
+    plant(x + 0.18, 0.825, z - 0.15, 0.34, furniture);
+    const number = sign(`${String(id).padStart(2, '0')}`, 0.13, 0.15, x - 0.23, 0.9, z - 0.18, { parent: furniture, bg: '#f3e8d2', fg: '#32533f', border: false }); number.rotation.x = -0.14;
+    const plate = cylinder(0.2, 0.16, 0.02, palette.ceramic, x - 0.13, 0.83, z + 0.13, furniture, 24); plate.visible = false;
+    const crumbs = new THREE.Group(); crumbs.position.set(x, 0.85, z); furniture.add(crumbs); crumbs.visible = false;
     for (let i = 0; i < 5; i++) box(0.02 + i * 0.003, 0.012, 0.018, palette.crust, Math.sin(i * 4.4) * 0.2, 0, Math.cos(i * 2.7) * 0.18, crumbs);
-    const marker = new THREE.Sprite(markerMaterials.waiting); marker.position.set(x, 1.73, z - 0.65); marker.scale.set(0.3, 0.3, 1); marker.visible = false; scene.add(marker);
-    tableVisuals.set(id, { plate, crumbs, marker });
+    const marker = new THREE.Sprite(markerMaterials.waiting); marker.position.set(x, 1.73, z - 0.65); marker.scale.set(0.3, 0.3, 1); marker.visible = false; furniture.add(marker);
+    tableVisuals.set(id, { furniture, plate, crumbs, marker });
     target(`table-${id}`, 'table', `テーブル ${id}`, x, 1.05, z, id);
+  }
+
+  // The entry and the central service aisle remain available in every size.
+  // Dividers enclose only future seating, so customers never cross locked space.
+  function dividerPanel(parent, x1, z1, x2, z2) {
+    const length = Math.hypot(x2 - x1, z2 - z1);
+    const panel = new THREE.Group(); panel.position.set((x1 + x2) / 2, 0, (z1 + z2) / 2);
+    panel.rotation.y = -Math.atan2(z2 - z1, x2 - x1); parent.add(panel);
+    box(length, 0.84, 0.08, palette.forest, 0, 0.46, 0, panel);
+    box(length + 0.06, 0.07, 0.13, palette.woodLight, 0, 0.92, 0, panel);
+    box(length + 0.06, 0.06, 0.1, palette.woodEdge, 0, 1.65, 0, panel);
+    const posts = Math.max(1, Math.round(length / 0.54));
+    for (let i = 0; i <= posts; i++) box(0.045, 1.64, 0.06, palette.woodEdge, -length / 2 + i * length / posts, 0.82, 0, panel);
+  }
+  for (const sizeId of ['small', 'medium']) {
+    const divider = new THREE.Group(); divider.name = `expansion-divider-${sizeId}`; scene.add(divider); divider.visible = false;
+    const rear = sizeId === 'small' ? -6.36 : -1.6;
+    dividerPanel(divider, 2.94, rear, 2.94, 2.12);
+    dividerPanel(divider, 2.94, 2.12, 5.38, 2.12);
+    if (sizeId === 'medium') dividerPanel(divider, 2.94, rear, 5.38, rear);
+    sign([{ text: 'ROOM TO GROW', size: 84, y: 0.33 }, { text: '増床で客席を追加', size: 56, y: 0.7 }], 1.28, 0.4, 4.04, 1.26, 2.17, { parent: divider, bg: '#f3e8d2', fg: '#32533f' });
+    expansionDividers.set(sizeId, divider);
+  }
+
+  function inExpansionSection(x, z) {
+    if (activeSizeId === 'large') return false;
+    const rear = activeSizeId === 'medium' ? -1.6 : -6.6;
+    return x > 2.68 && z < 2.38 && z > rear - 0.26;
+  }
+
+  function syncShopLayout() {
+    const sizeId = SHOP_SIZES[state?.shop?.sizeId] ? state.shop.sizeId : 'small';
+    if (sizeId === activeSizeId) return;
+    activeSizeId = sizeId;
+    activeTableIds = new Set(SHOP_SIZES[sizeId].tableIds);
+    for (const [id, visual] of tableVisuals) visual.furniture.visible = activeTableIds.has(id);
+    for (const [id, divider] of expansionDividers) divider.visible = id === sizeId;
+    // Starting over or importing a smaller shop must not trap the player inside
+    // its closed section or inside a table that has just become active.
+    if (!canOccupy(player.x, player.z)) Object.assign(player, WORLD_LAYOUT.start);
+    renderDirty = true;
   }
 
   // Wall branding, handmade menu, pendant lights and small pictures.
@@ -540,6 +587,93 @@ export function createCafeWorld({ canvas, onError } = {}) {
     return { root, body, head, armL, armR, legL, legR, phase: hash % 10, materials: [shirt, skin, hair, pants] };
   }
 
+  // Employees have aprons and role badges; they never carry a serving tray,
+  // because the player's job remains cooking and delivering each order.
+  function employee(role) {
+    const model = person(`staff-${role}`);
+    model.root.name = `employee-${role}`;
+    model.materials[0].color.set(role === 'hall' ? '#e4d7b8' : '#f0e9d8');
+    model.materials[3].color.set('#314c42');
+    roundBox(0.36, 0.49, 0.027, 0.025, palette.forest, 0, 0.97, 0.16, model.body);
+    box(0.32, 0.035, 0.04, palette.brass, 0, 0.87, 0.18, model.body);
+    for (const x of [-0.12, 0.12]) box(0.038, 0.24, 0.035, palette.forest, x, 1.24, 0.12, model.body);
+    if (role === 'kitchen') {
+      cylinder(0.18, 0.16, 0.1, palette.ceramic, 0, 1.71, -0.01, model.body, 12);
+      sphere(0.17, palette.ceramic, 0, 1.77, -0.01, model.body, [1.1, 0.48, 0.95]);
+    }
+    model.badge = sign([{ text: role === 'hall' ? 'ホール' : 'キッチン', size: 116 }], 0.7, 0.2, 0, 1.99, 0, { parent: model.root, bg: '#264d3f', fg: '#f3e8d2', border: false });
+    model.root.position.set(role === 'hall' ? -1.85 : -4.56, 0, role === 'hall' ? 2.7 : -3.7);
+    model.root.rotation.y = Math.PI / 2;
+    model.root.visible = false;
+    model.route = [];
+    return model;
+  }
+  const staffModels = { hall: employee('hall'), kitchen: employee('kitchen') };
+
+  function hallRoute(model, destination) {
+    if (Math.hypot(model.root.position.x - destination.x, model.root.position.z - destination.z) < 0.05) { model.route = [destination]; return; }
+    const points = [];
+    // Always use the same clear aisles as the guests, never cut through tables.
+    if (model.root.position.x > 1.8) {
+      points.push({ x: 2.25, z: model.root.position.z }, { x: 2.25, z: 2.7 });
+    } else {
+      points.push({ x: -0.12, z: model.root.position.z }, { x: -0.12, z: 2.7 });
+    }
+    if (destination.x > 1.8) points.push({ x: 2.25, z: 2.7 }, { x: 2.25, z: destination.z });
+    else points.push({ x: -0.12, z: destination.z });
+    points.push(destination);
+    model.route = points;
+  }
+
+  function updateEmployees(dt) {
+    const trading = ['open', 'closing'].includes(state?.phase);
+    let animating = false;
+    for (const [role, model] of Object.entries(staffModels)) {
+      const hired = Boolean(state?.staff?.hired?.[role]);
+      if (model.root.visible !== hired) {
+        model.root.visible = hired; renderDirty = true;
+        if (hired && role === 'hall') { model.root.position.set(-1.85, 0, 2.7); model.routeKey = ''; }
+      }
+      if (!hired) { model.routeKey = ''; model.route = []; continue; }
+      const onShift = trading && Boolean(state?.staff?.shift?.[role]);
+      let moving = false;
+      let working = false;
+      if (role === 'hall') {
+        const action = onShift ? state?.staff?.lastAction : null;
+        const recent = action && Number.isFinite(action.at) && state.elapsed - action.at < 10;
+        const table = recent ? WORLD_LAYOUT.tables.find(t => t.id === action.tableId && activeTableIds.has(t.id)) : null;
+        const destination = recent && action.kind === 'checkout'
+          ? { x: -2.04, z: -0.45 }
+          : table ? { x: table.x - 0.95, z: table.z + 0.05 } : { x: -1.85, z: 2.7 };
+        const routeKey = recent ? `${action.kind}:${action.tableId}:${action.at}` : 'home';
+        if (routeKey !== model.routeKey) { model.routeKey = routeKey; hallRoute(model, destination); }
+        while (model.route.length > 1 && Math.hypot(model.route[0].x - model.root.position.x, model.route[0].z - model.root.position.z) < 0.08) model.route.shift();
+        const waypoint = model.route[0] || destination;
+        const dx = waypoint.x - model.root.position.x; const dz = waypoint.z - model.root.position.z;
+        const distance = Math.hypot(dx, dz);
+        moving = distance > 0.04;
+        if (moving && dt > 0) {
+          const step = Math.min(distance, dt * 1.8);
+          model.root.position.x += dx / distance * step; model.root.position.z += dz / distance * step;
+          model.root.rotation.y = Math.atan2(dx, dz);
+        }
+        working = Boolean(recent && !moving && model.route.length <= 1);
+        if (working) model.root.rotation.y = action.kind === 'checkout' ? -Math.PI / 2 : Math.PI / 2;
+      } else {
+        working = onShift && Boolean(state?.jobs?.coffee || state?.jobs?.kitchen);
+        model.root.rotation.y = Math.PI / 2;
+      }
+      const walk = moving ? Math.sin(elapsed * 8 + model.phase) * 0.3 : 0;
+      model.legL.rotation.x = walk; model.legR.rotation.x = -walk;
+      model.armL.rotation.x = working ? -0.75 + Math.sin(elapsed * 5) * 0.13 : -walk;
+      model.armR.rotation.x = working ? -0.85 - Math.sin(elapsed * 5) * 0.2 : walk;
+      model.body.rotation.z = working ? Math.sin(elapsed * 3) * 0.015 : 0;
+      model.badge.rotation.y = Math.atan2(camera.position.x - model.root.position.x, camera.position.z - model.root.position.z) - model.root.rotation.y;
+      animating ||= dt > 0 && (moving || working);
+    }
+    return animating;
+  }
+
   const carried = new THREE.Group(); carried.position.set(0.27, -0.5, -0.69); camera.add(carried); carried.visible = false;
   const tray = roundBox(0.63, 0.025, 0.39, 0.07, palette.walnut, 0, 0, 0, carried);
   tray.rotation.x = 0.04;
@@ -595,7 +729,8 @@ export function createCafeWorld({ canvas, onError } = {}) {
   function canOccupy(x, z) {
     const radius = 0.22;
     if (x < -5.22 || x > 5.22 || z < -6.22 || z > 6.12) return false;
-    return !colliders.some(c => x > c.x - c.w - radius && x < c.x + c.w + radius && z > c.z - c.d - radius && z < c.z + c.d + radius);
+    if (inExpansionSection(x, z)) return false;
+    return !colliders.some(c => (c.tableId === null || activeTableIds.has(c.tableId)) && x > c.x - c.w - radius && x < c.x + c.w + radius && z > c.z - c.d - radius && z < c.z + c.d + radius);
   }
   function move(forward, strafe, dt) {
     if (!Number.isFinite(dt) || dt <= 0) return;
@@ -620,7 +755,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
     renderDirty = true; syncCamera();
   }
   function focus(id) {
-    const chosen = targets.find(t => t.id === id || (t.type === 'table' && String(t.tableId) === String(id)));
+    const chosen = targets.find(t => (t.type !== 'table' || activeTableIds.has(t.tableId)) && (t.id === id || (t.type === 'table' && String(t.tableId) === String(id))));
     if (!chosen) return false;
     const dx = chosen.position.x - player.x; const dz = chosen.position.z - player.z;
     player.yaw = Math.atan2(-dx, -dz);
@@ -632,6 +767,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
     camera.getWorldDirection(direction);
     let best = null; let bestScore = -Infinity;
     for (const item of targets) {
+      if (item.type === 'table' && !activeTableIds.has(item.tableId)) continue;
       vector.copy(item.position).sub(camera.position);
       const distance = vector.length();
       if (distance > 2.35) continue;
@@ -665,6 +801,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
   function update(dt, nextState) {
     dt = Math.min(Math.max(Number(dt) || 0, 0), 0.25);
     elapsed += dt; state = nextState || state;
+    syncShopLayout();
     const currentCustomers = state?.customers || [];
     const livingIds = new Set();
     let checkoutQueue = 0;
@@ -715,7 +852,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
       for (const material of model.materials) { material.dispose(); materials.delete(material); }
       customers.delete(id);
     }
+    const staffAnimating = updateEmployees(dt);
     for (const [id, visuals] of tableVisuals) {
+      if (!activeTableIds.has(id)) continue;
       const customer = currentCustomers.find(c => Number(c.table) === id && c.status !== 'leaving');
       const dirty = (state?.dirtyTables || []).some(t => Number(typeof t === 'object' ? t.id : t) === id);
       visuals.plate.visible = dirty || customer?.status === 'eating' || customer?.status === 'paying';
@@ -746,9 +885,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
     walkAmount *= 0.94;
     syncCamera();
     if (rendererType === 'svg') {
-      const visualKey = `${state?.phase}|${menuId}|${currentCustomers.map(c => `${c.id}:${c.status}:${c.table}`).join(',')}|${(state?.dirtyTables || []).join(',')}|${Boolean(state?.jobs?.kitchen)}:${state?.jobs?.kitchen?.ready}`;
+      const visualKey = `${state?.phase}|${activeSizeId}|${Boolean(state?.staff?.hired?.hall)}:${Boolean(state?.staff?.hired?.kitchen)}|${Boolean(state?.staff?.shift?.hall)}:${Boolean(state?.staff?.shift?.kitchen)}|${state?.staff?.lastAction?.at}|${menuId}|${currentCustomers.map(c => `${c.id}:${c.status}:${c.table}`).join(',')}|${(state?.dirtyTables || []).join(',')}|${Boolean(state?.jobs?.kitchen)}:${state?.jobs?.kitchen?.ready}`;
       if (visualKey !== lastVisualKey) { renderDirty = true; lastVisualKey = visualKey; }
-      if (!renderDirty && (dt === 0 || currentCustomers.length === 0)) return;
+      if (!renderDirty && !staffAnimating && (dt === 0 || currentCustomers.length === 0)) return;
       const now = performance.now();
       if (now - lastSvgFrame < 50) return;
       lastSvgFrame = now;
@@ -759,7 +898,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
         const viewPosition = position.clone().applyMatrix4(camera.matrixWorldInverse);
         const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(label.panel.getWorldQuaternion(new THREE.Quaternion()));
         const facing = Math.abs(normal.dot(position.clone().sub(camera.position).normalize()));
-        label.object.visible = viewPosition.z < -0.1 && facing > 0.12;
+        let parentVisible = true;
+        for (let object = label.panel; object; object = object.parent) if (!object.visible) { parentVisible = false; break; }
+        label.object.visible = parentVisible && viewPosition.z < -0.1 && facing > 0.12;
         if (!label.object.visible) continue;
         const pixelsPerMetre = viewportHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) * -viewPosition.z);
         const width = label.w * pixelsPerMetre * facing; const height = label.h * pixelsPerMetre;

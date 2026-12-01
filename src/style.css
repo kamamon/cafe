@@ -592,3 +592,84 @@ select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmln
 .more-orders { width:100%; min-height:44px; padding:7px 10px; border:1px solid #fff8e445; border-radius:11px; background:#173d30d9; color:#fff9e9; font-size:12px; text-align:left; pointer-events:auto; }
 #game:has(#introOverlay:not([hidden])) .game-ui { visibility:hidden; }
 .intro-overlay { backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); background:linear-gradient(180deg,#0f2c2770,#0f2c27d9); }
+
+/* Opening finance and daily business decisions. */
+.loan-heading { display:inline-flex; align-items:center; padding:3px 8px; border:1px solid #fff7df38; border-radius:7px; background:#174c3df5; color:#fff7df; font-size:14px; line-height:1.15; letter-spacing:0; text-shadow:none; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.loan-heading.has-arrears { color:#ffe0ad; }
+.service-heading { gap:7px; }
+.sheet-tabs { overflow-x:auto; overflow-y:hidden; max-width:100%; scrollbar-width:thin; scrollbar-color:#b5c4ae transparent; overscroll-behavior-x:contain; }
+.sheet-tab { flex:0 0 auto; min-width:62px; min-height:46px; padding:10px 13px; font-size:14px; white-space:nowrap; }
+.sheet-content > p, .opening-intro p, .staff-card > p { font-size:16px; line-height:1.8; }
+.sheet-content > .caption, .opening-intro + .caption { font-size:13px; line-height:1.8; }
+.sheet-content .sheet-actions > button { min-height:48px; font-size:14px; }
+.opening-intro { margin-bottom:20px; }
+.opening-intro h3 { margin:8px 0 12px; font-size:21px; line-height:1.6; font-family:"Hiragino Mincho ProN","Yu Mincho",Georgia,serif; }
+.opening-intro p { color:#61705e; }
+.opening-plans { display:grid; gap:12px; margin-bottom:19px; }
+.opening-plan { display:grid; width:100%; gap:10px; text-align:left; padding:16px; border:1.5px solid #d5ddce; border-radius:16px; background:#fffdf8; color:var(--forest); transition:background .15s,border-color .15s; }
+.opening-plan.is-selected { border:2px solid var(--forest); padding:15.5px; background:#e9f0e3; box-shadow:inset 4px 0 0 var(--forest); }
+.plan-top { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.plan-top > strong { font-size:17px; }
+.plan-capacity { font-size:14px; font-weight:650; white-space:nowrap; }
+.plan-description { display:block; color:#6a7764; font-size:14px; line-height:1.65; }
+.plan-bottom { display:flex; flex-wrap:wrap; gap:6px 16px; padding-top:10px; border-top:1px solid #d9e1d1; font-size:13px; color:#3e5d49; }
+.opening-ledger { margin:0 0 19px; }
+.ledger > div { font-size:14px; line-height:1.6; }
+.ledger > div > strong { font-size:14px; }
+.ledger > div.ledger-total { padding-block:14px; border-block:1px solid #bdc9b3; font-weight:650; color:var(--forest); }
+.finance-hero { padding:24px 20px; background:var(--forest); border-radius:19px; color:#fff5de; text-align:center; box-shadow:0 7px 18px #143e3010; }
+.finance-hero > span { display:block; font-size:14px; line-height:1.6; color:#dce7ce; }
+.finance-hero > strong { display:block; margin-top:10px; font-size:38px; line-height:1.2; letter-spacing:-.035em; font-variant-numeric:tabular-nums; font-weight:600; }
+.finance-hero > p { margin-top:12px; font-size:14px; line-height:1.75; color:#e8eedb; }
+.loan-meter { margin-top:21px; height:7px; border-radius:6px; overflow:hidden; background:#ffffff24; }
+.loan-meter > span { display:block; height:100%; background:#e4bf76; border-radius:6px; }
+.cost-forecast { border:1px solid #d9dece; border-radius:13px; padding:15px; margin:18px 0; background:#eff1e6; }
+.cost-forecast > div { display:flex; justify-content:space-between; align-items:center; gap:12px; font-size:14px; color:#4f634c; }
+.cost-forecast strong { color:var(--forest); font-variant-numeric:tabular-nums; font-size:21px; white-space:nowrap; }
+.cost-forecast p { margin-top:9px; font-size:13px; line-height:1.8; color:#697763; }
+.staff-heading { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:17px; }
+.staff-heading h3 { margin:8px 0 0; font-size:18px; }
+.staff-heading > strong { flex-shrink:0; color:var(--forest); font-size:24px; text-align:right; }
+.staff-heading small { display:block; font-size:12px; color:#77866b; font-weight:400; }
+.staff-list, .shop-list { display:grid; gap:16px; }
+.staff-card, .shop-card { padding:18px; border:1px solid #d7decf; border-radius:17px; background:#fffdf7; }
+.staff-card-heading { display:flex; align-items:center; gap:11px; }
+.staff-card-heading h3 { margin:3px 0 0; font-size:17px; }
+.staff-card-heading > .status-badge { margin-left:auto; flex-shrink:0; font-size:12px; }
+.staff-role-mark { display:grid; place-items:center; width:46px; height:46px; flex-shrink:0; border-radius:13px; background:#e8eedf; color:var(--forest); }
+.staff-role-mark .icon { width:24px; height:24px; }
+.staff-card > p { color:#65745e; margin-top:15px; font-size:15px; }
+.staff-costs { display:flex; flex-wrap:wrap; gap:12px 20px; padding:14px 0; margin-block:12px; border-block:1px solid #e1e5d8; }
+.staff-costs > span { display:flex; gap:6px; align-items:baseline; font-size:14px; color:#76836a; }
+.staff-costs strong { color:var(--forest); font-size:16px; font-weight:650; }
+.staff-card > .caption, .shop-card > .caption { font-size:13px; line-height:1.7; color:#7a816d; margin-block:10px; }
+.staff-card > button, .shop-card > button { min-height:48px; font-size:14px; }
+.staff-hired { color:#275c40; background:#e2edd8; }
+.staff-notice { color:#355e42!important; background:#e8f0df; border-left:3px solid #729865; padding:13px 15px; border-radius:6px 12px 12px 6px; margin-block:15px; font-size:14px!important; line-height:1.75; }
+.shop-card.is-current { border:2px solid var(--forest); padding:17px; }
+.shop-card .plan-top h3 { margin:0; font-size:18px; }
+.shop-card .plan-top > .status-badge { white-space:nowrap; }
+.shop-table-diagram { display:grid; width:118px; gap:9px; grid-template-columns:1fr 1fr; margin:18px auto; }
+.shop-table-diagram > span { display:grid; place-items:center; height:40px; border:1px dashed #ccd5c2; border-radius:10px; color:#eff5e7; font-size:12px; font-weight:650; }
+.shop-table-diagram > span.active { background:#5d7b5b; border:1px solid #476a4d; box-shadow:0 3px 0 #d6dfcc; }
+.map-closed-area { display:grid; place-items:center; width:100%; min-height:54px; height:100%; max-height:82px; border:1px dashed #b8ad96; border-radius:12px; background:#d7cbb13d; font-size:11px; color:#8d836f; text-align:center; line-height:1.7; }
+.history-row > div { display:grid; gap:4px; }
+.summary-stat > span:first-child { font-size:13px; }
+.budget-panel > .field { flex-wrap:wrap; font-size:14px; }
+.budget-panel > .field .caption { font-size:12px; }
+@media (max-width:370px) {
+  .opening-plan { padding:14px; }
+  .opening-plan.is-selected { padding:13.5px; }
+  .plan-top { gap:8px; }
+  .plan-top > strong, .staff-card-heading h3 { font-size:16px; }
+  .plan-capacity { font-size:13px; }
+  .staff-card, .shop-card { padding:14px; }
+  .shop-card.is-current { padding:13px; }
+  .staff-role-mark { width:40px; height:44px; }
+  .staff-card-heading { gap:8px; }
+  .ledger > div { gap:9px; }
+  .ledger > div > strong { font-size:13px; }
+  .cost-forecast { padding:13px; }
+  .cost-forecast > div { font-size:13px; }
+  .cost-forecast strong { font-size:20px; }
+}
