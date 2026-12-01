@@ -72,18 +72,21 @@ npm run preview
 
 | ファイル | 役割 |
 | --- | --- |
+| `src/index.html` | 編集用のHTML（ルートのindex.htmlはビルド生成物） |
 | `src/simulation.js` | DOM非依存の営業・在庫・金額・セーブ検証 |
 | `src/world.js` | Three.jsの店内、人物、カメラ、移動、衝突、操作対象判定 |
 | `src/app.js` | 接客・管理画面、モバイル入力、保存、効果音、状態の接続 |
 | `src/style.css` | 縦画面HUD・ボトムシート・レスポンシブ表示 |
 | `tests/simulation.test.js` | 2日間の営業、発注、金額整合性、セーブ等の回帰テスト |
-| `tests/mobile-preview.html` | 開発サーバー上で390×844 / 360×640 / 430×932の表示を確認する画面 |
+| `src/tests/mobile-preview.html` | 開発サーバー上で390×844 / 360×640 / 430×932の表示を確認する画面 |
 
 食材とメニューは `simulation.js` の `INGREDIENTS` / `MENU` が正本です。店内のメニュー価格も同じ定義を参照します。モデルはオリジナルの手続き生成で、外部の写真・3Dモデルを使用していません。
 
 ### 配信
 
 通常のpushではGitHub Actionsがテストとビルドを実行し、配信可能な`dist`を成果物として保存します。
+
+既存のブランチ配信型GitHub Pagesでも直接開けるよう、`npm run build` はルートの `index.html` と `assets/` も更新します。これらは生成物です。HTMLは `src/index.html` を編集してからビルドし、更新された配信用ファイルもコミットしてください。`.nojekyll` を含めて配信します。
 
 GitHub Pagesに配信する場合は、リポジトリの **Settings → Pages → Source** を **GitHub Actions** にしてから、**Publish cafe to GitHub Pages** ワークフローを手動実行します。公開先の設定を無断で変更しないよう、Pagesへの公開は通常pushと分けています。
 
