@@ -1,587 +1,384 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CafeSimulation, INGREDIENTS, MENU, DAILY_EXPENSE, CLOSE_MINUTE, SHOP_SIZES, STAFF_ROLES, SAVE_VERSION, quoteOpening } from '../src/simulation.js';
+import {
+  CafeSimulation, INGREDIENTS, MENU, LOCATIONS, SHOP_SIZES, STAFF_ROLES,
+  EQUIPMENT_CATALOG, DEFAULT_OPENING_PLAN, SAVE_VERSION, CLOSE_MINUTE,
+  MINUTES_PER_SECOND, quoteOpening, loanPayment,
+} from '../src/simulation.js';
 
-const SMALL_RENT = SHOP_SIZES.small.dailyExpense;
-const menuFor = (id) => MENU.find((item) => item.id === id);
-
-function firstOrder(sim) {
+const menuFor = id => MENU.find(m => m.id === id);
+const totalStockValue = sim => sim.state.stockLots.reduce((n, l) => n + l.quantity * l.unitCost, 0);
+const restore = sim => { const copy = new CafeSimulation(sim.serialize()); assert.deepEqual(copy.state, sim.state); return copy; };
+function closeRest(sim) { assert.equal(sim.restDay().ok, true); }
+function advanceTo(sim, date) {
+  while (sim.state.date < date) { if (sim.state.phase === 'prep') closeRest(sim); assert.equal(sim.nextDay().ok, true); }
+  assert.equal(sim.state.date, date);
+}
+function firstOrder(sim, seed = null) {
+  if (seed !== null) sim.state.seed = seed;
   assert.equal(sim.openDay().ok, true);
-  assert.equal(sim.state.customers[0].status, 'arriving');
-  sim.tick(5);
-  const customer = sim.state.customers[0];
-  assert.equal(customer.status, 'waiting');
-  assert.ok(customer.waitRemaining >= (sim.state.day === 1 ? 150 : 130));
-  assert.equal(sim.takeOrder(customer.id).ok, true);
-  return customer;
+  for (let i = 0; i < 850 && !sim.state.customers.some(c => c.status === 'waiting'); i++) sim.tick(1);
+  const c = sim.state.customers.find(c => c.status === 'waiting');
+  assert.ok(c, 'a deterministic scheduled party reaches its table');
+  assert.equal(sim.takeOrder(c.id).ok, true); sim.requestClosing(); return c;
+}
+function serveParty(sim, c) {
+  const answer = sim.startCooking(c.menuId, c.quantity, c.id); assert.equal(answer.ok, true, answer.message);
+  sim.tick(answer.duration); assert.equal(sim.collectDish(menuFor(c.menuId).station).ok, true); assert.equal(sim.serve(c.id).ok, true);
+}
+function receipt(sim, c) { sim.tick(c.eatRemaining + 0.01); assert.equal(c.status, 'paying'); const r = sim.checkout(c.id); assert.equal(r.ok, true); return r; }
+function assertCash(sim) {
+  const s = sim.state, l = s.lifetime;
+  assert.equal(s.cash, s.openingCash + l.revenue - l.expensesPaid - l.procurement - l.capitalSpending - l.depositAdded - l.loanPrincipalPaid - l.loanInterestPaid - l.ownerDraw);
+  assert.equal(s.loan.balance + s.loan.totalPrincipalPaid, s.loan.originalPrincipal);
+  assert.equal(s.loan.interestDue + s.loan.totalInterestPaid, s.loan.totalInterestAccrued);
+  assert.equal(totalStockValue(sim), quoteOpening(s.openingPlan).openingStockCost + l.stockReceived - l.ingredientCost);
 }
 
-function cookAndServe(sim, customer) {
-  const menu = menuFor(customer.menuId);
-  assert.equal(sim.startCooking(menu.id).ok, true);
-  sim.tick(menu.duration);
-  assert.equal(sim.collectDish(menu.station).ok, true);
-  assert.equal(sim.serve(customer.id).ok, true);
-}
-
-function finishMeal(sim, customer) {
-  sim.tick(customer.eatRemaining + 0.25);
-  assert.equal(customer.status, 'paying');
-  const receipt = sim.checkout(customer.id);
-  assert.equal(receipt.ok, true);
-  return receipt;
-}
-
-test('two-day service, profit, purchase, and next-morning delivery form one cash-consistent loop', () => {
-  const sim = new CafeSimulation();
-  const initialCash = sim.state.cash;
-  const initialBeans = sim.state.inventory.beans;
-  const c = firstOrder(sim);
-  assert.equal(c.menuId, 'coffee');
-  assert.equal(sim.requestClosing().ok, true);
-  cookAndServe(sim, c);
-  assert.equal(sim.state.cash, initialCash, 'serving must not credit cash');
-  assert.equal(sim.state.inventory.beans, initialBeans - 1);
-  const receipt = finishMeal(sim, c);
-  assert.equal(sim.state.cash, initialCash + receipt.amount);
-  assert.equal(sim.state.totals.paid, 1);
-  assert.ok(sim.state.dirtyTables.includes(c.table));
-  assert.equal(sim.cleanTable(c.table).ok, true);
-  const close = sim.closeDay();
-  assert.equal(close.ok, true);
-  assert.equal(close.summary.operatingProfit, receipt.amount - INGREDIENTS.beans.cost - SMALL_RENT);
-  assert.equal(sim.state.cash, initialCash + receipt.amount - SMALL_RENT - 1036);
-  assert.equal(sim.setBudget(2000).ok, true);
-  const purchase = sim.placeOrder({ beans: 2, milk: 1 });
-  assert.equal(purchase.ok, true);
-  const expectedCost = 2 * INGREDIENTS.beans.pack * INGREDIENTS.beans.cost + INGREDIENTS.milk.pack * INGREDIENTS.milk.cost;
-  assert.equal(purchase.total, expectedCost);
-  assert.equal(sim.state.cash, initialCash + receipt.amount - SMALL_RENT - 1036 - expectedCost);
-  assert.equal(sim.state.inventory.beans, initialBeans - 1, 'paid purchases do not arrive before morning');
-  assert.equal(sim.state.pendingDelivery.beans, 20);
-  assert.equal(sim.state.history[0].procurement, expectedCost);
-  assert.equal(sim.state.history[0].operatingProfit, close.summary.operatingProfit, 'buying stock is separate from consuming it');
-  const cashAtMorning = sim.state.cash;
-  const next = sim.nextDay();
-  assert.equal(next.ok, true);
-  assert.equal(sim.state.day, 2);
-  assert.equal(sim.state.phase, 'prep');
-  assert.equal(sim.state.cash, cashAtMorning, 'delivery must not charge twice');
-  assert.equal(sim.state.inventory.beans, initialBeans - 1 + 20);
-  assert.equal(sim.state.pendingDelivery.beans, 0);
-  assert.equal(sim.state.lastDelivery.beans, 20);
-  assert.equal(sim.state.totals.startCash, cashAtMorning);
-  assert.equal(sim.state.purchaseSpent, 0);
-  const c2 = firstOrder(sim);
-  sim.requestClosing();
-  cookAndServe(sim, c2);
-  const receipt2 = finishMeal(sim, c2);
-  sim.closeDay();
-  assert.equal(sim.state.cash, cashAtMorning + receipt2.amount - SMALL_RENT - 1035);
-  assert.equal(sim.state.history.length, 2);
-});
-
-test('a checkout, settlement, or next day cannot be applied twice', () => {
-  const sim = new CafeSimulation();
-  const c = firstOrder(sim);
-  sim.requestClosing();
-  cookAndServe(sim, c);
-  finishMeal(sim, c);
-  let snapshot = sim.serialize();
-  assert.equal(sim.checkout(c.id).ok, false);
-  assert.equal(sim.serialize(), snapshot);
-  sim.closeDay();
-  snapshot = sim.serialize();
-  assert.equal(sim.closeDay().ok, false);
-  assert.equal(sim.serialize(), snapshot);
-  sim.nextDay();
-  snapshot = sim.serialize();
-  assert.equal(sim.nextDay().ok, false);
-  assert.equal(sim.serialize(), snapshot);
-});
-
-test('recipe failures, equipment conflicts, wrong dishes, and full trays are atomic', () => {
-  const sim = new CafeSimulation();
-  const c = firstOrder(sim);
-  const before = sim.serialize();
-  assert.equal(sim.startCooking('not-a-menu').ok, false);
-  assert.equal(sim.serialize(), before);
-  assert.equal(sim.startCooking('toast').ok, true);
-  let snapshot = sim.serialize();
-  assert.equal(sim.startCooking('cake').ok, false);
-  assert.equal(sim.serialize(), snapshot);
-  assert.equal(sim.startCooking('coffee').ok, true, 'different equipment runs simultaneously');
-  sim.tick(7);
-  assert.equal(sim.collectDish('kitchen').ok, true);
-  snapshot = sim.serialize();
-  assert.equal(sim.serve(c.id).ok, false);
-  assert.equal(sim.collectDish('coffee').ok, false);
-  assert.equal(sim.serialize(), snapshot);
-  assert.equal(sim.discardHand().ok, true);
-  assert.equal(sim.collectDish('coffee').ok, true);
-  assert.equal(sim.serve(c.id).ok, true);
-  assert.equal(sim.state.totals.waste, 1);
-  while (sim.availableServings('cake') > 0) {
-    sim.startCooking('cake');
-    sim.tick(4);
-    sim.collectDish('kitchen');
-    sim.discardHand();
+test('opening funds reconcile for location, size, fitout and every equipment tier', () => {
+  assert.equal(SAVE_VERSION, 3); assert.equal(MINUTES_PER_SECOND, 0.6);
+  for (const locationId of Object.keys(LOCATIONS)) for (const sizeId of Object.keys(SHOP_SIZES)) for (const rank of ['basic', 'standard', 'premium']) {
+    const plan = { locationId, sizeId, equipment: Object.fromEntries(Object.keys(EQUIPMENT_CATALOG).map(k => [k, rank])) };
+    const q = quoteOpening(plan), sim = new CafeSimulation(null, plan);
+    assert.equal(q.ownCapital + q.loanPrincipal, q.investment + q.workingCash);
+    assert.equal(sim.state.cash, q.workingCash); assert.equal(sim.state.loan.balance, q.loanPrincipal);
+    assert.equal(totalStockValue(sim), q.openingStockCost); assert.equal(sim.state.assets.deposit, q.deposit);
+    assert.equal(sim.state.assets.prepaidRent, q.monthlyRent); assertCash(sim); restore(sim);
+    assert.equal(sim.getDemandForecast().expected, q.estimatedDailyCustomers);
+    assert.deepEqual(sim.getDemandForecast().range, q.estimatedDailyRange);
   }
-  snapshot = sim.serialize();
-  assert.equal(sim.startCooking('cake').ok, false);
-  assert.equal(sim.serialize(), snapshot);
-  assert.equal(sim.state.inventory.cake, 0);
+  assert.ok(quoteOpening({ locationId: 'city' }).loanPrincipal > quoteOpening().loanPrincipal);
+  assert.ok(quoteOpening({ propertyType: 'shell' }).fitoutCost > quoteOpening().fitoutCost);
+  assert.equal(loanPayment(1200000, 0, 12), 100000);
 });
 
-test('dirty tables block arrivals until cleaning, and occupied tables cannot be cleaned', () => {
-  const sim = new CafeSimulation();
-  const c = firstOrder(sim);
-  cookAndServe(sim, c);
-  finishMeal(sim, c);
-  assert.ok(sim.state.dirtyTables.includes(1));
-  sim.tick(65);
-  assert.ok(sim.state.customers.every((guest) => guest.status === 'leaving' || guest.table !== 1));
-  assert.equal(sim.cleanTable(1).ok, true);
-  sim.tick(65);
-  assert.ok(sim.state.customers.some((guest) => guest.status !== 'leaving' && guest.table === 1));
-  assert.equal(sim.cleanTable(1).ok, false);
+test('excess owner capital stays as cash and a debt-free opening accrues no loan interest', () => {
+  const sim = new CafeSimulation(null, { ownCapital: 10000000 });
+  const q = quoteOpening({ ownCapital: 10000000 });
+  assert.equal(sim.state.loan.balance, 0); assert.equal(sim.state.cash, 10000000 - q.investment);
+  closeRest(sim); assert.equal(sim.state.loan.interestDue, 0); assertCash(sim); restore(sim);
 });
 
-test('18:00 stops new arrivals but allows pending service to finish', () => {
-  const sim = new CafeSimulation();
-  firstOrder(sim);
-  const tick = sim.tick(450);
-  assert.equal(sim.state.phase, 'closing');
-  assert.equal(sim.state.minute, CLOSE_MINUTE);
-  assert.equal(tick.events.filter((event) => event.type === 'closing').length, 1);
-  const admitted = sim.state.guestsSpawned;
-  sim.tick(60);
-  assert.equal(sim.state.guestsSpawned, admitted);
-  assert.equal(sim.state.phase, 'closing');
-  assert.equal(sim.closeDay().ok, true);
+test('a four-person party consumes and pays four recipes through the manual service loop', () => {
+  const sim = new CafeSimulation(), initialCash = sim.state.cash;
+  const c = firstOrder(sim, 6); assert.equal(c.quantity, 4); assert.equal(c.partySize, 4);
+  const stock = { ...sim.state.inventory }, menu = menuFor(c.menuId), unitPrice = sim.state.menu[c.menuId].price;
+  assert.equal(sim.setMenuPrice(c.menuId, 999).ok, false);
+  serveParty(sim, c);
+  for (const [id, n] of Object.entries(menu.recipe)) assert.equal(sim.state.inventory[id], stock[id] - n * 4);
+  assert.equal(sim.state.cash, initialCash, 'a served meal is not a paid sale');
+  const paid = receipt(sim, c);
+  assert.equal(paid.amount, unitPrice * 4); assert.equal(paid.tip, 0); assert.equal(sim.state.totals.paid, 4); assert.equal(sim.state.totals.paidGroups, 1);
+  assert.equal(sim.state.cash, initialCash + unitPrice * 4); assert.equal(sim.cleanTable(c.table).ok, true);
+  assert.equal(sim.closeDay().ok, true); assert.equal(sim.state.totals.tips, 0); assert.equal(sim.state.totals.loanPrincipalPaid, 0);
+  assertCash(sim); restore(sim);
+  sim.nextDay(); const c2 = firstOrder(sim); serveParty(sim, c2); receipt(sim, c2); sim.closeDay(); assertCash(sim); restore(sim);
 });
 
-test('customer patience ends an unserved visit without revenue and records a reputation cost', () => {
-  const sim = new CafeSimulation();
-  const c = firstOrder(sim);
-  sim.requestClosing();
-  const cash = sim.state.cash;
-  const reputation = sim.state.reputation;
+test('invalid actions, duplicate checkout and duplicate close are atomic', () => {
+  const sim = new CafeSimulation(), c = firstOrder(sim);
+  for (const action of [() => sim.startCooking('constructor'), () => sim.startCooking(c.menuId, 4, c.id), () => sim.collectDish('nope'), () => sim.checkout(c.id), () => sim.nextDay()]) {
+    const before = sim.serialize(); assert.equal(action().ok, false); assert.equal(sim.serialize(), before);
+  }
+  serveParty(sim, c); receipt(sim, c);
+  let before = sim.serialize(); assert.equal(sim.checkout(c.id).ok, false); assert.equal(sim.serialize(), before);
+  sim.closeDay(); before = sim.serialize(); assert.equal(sim.closeDay().ok, false); assert.equal(sim.serialize(), before);
+});
+
+test('a timed-out party makes no sale and records lost people rather than lost groups', () => {
+  const sim = new CafeSimulation(), c = firstOrder(sim, 6), cash = sim.state.cash;
   sim.tick(c.waitRemaining + 5);
-  assert.equal(sim.state.customers.length, 0);
-  assert.equal(sim.state.totals.lost, 1);
-  assert.equal(sim.state.totals.revenue, 0);
-  assert.equal(sim.state.cash, cash);
-  assert.ok(sim.state.reputation < reputation);
-  assert.ok(sim.state.dirtyTables.includes(c.table));
+  assert.equal(sim.state.customers.length, 0); assert.equal(sim.state.totals.lostWait, 4);
+  assert.equal(sim.state.totals.revenue, 0); assert.equal(sim.state.cash, cash); assert.ok(sim.state.dirtyTables.includes(c.table));
+  sim.closeDay(); restore(sim);
 });
 
-test('all cart failures leave cash, budget, and deliveries unchanged', () => {
-  const sim = new CafeSimulation();
-  assert.equal(sim.setBudget(500).ok, true);
-  for (const cart of [{ beans: -1 }, { beans: 1.5 }, { beans: NaN }, { unknown: 1 }, { constructor: 1 }, JSON.parse('{"__proto__":1}'), { beans: 1000 }, { beans: 2 }, {}, null]) {
-    const before = sim.serialize();
-    assert.equal(sim.placeOrder(cart).ok, false);
-    assert.equal(sim.serialize(), before);
+test('18:00 stops new parties while existing jobs and payments can finish', () => {
+  const sim = new CafeSimulation(); sim.openDay();
+  const r = sim.tick((CLOSE_MINUTE - 540) / MINUTES_PER_SECOND);
+  assert.equal(sim.state.phase, 'closing'); assert.equal(sim.state.minute, CLOSE_MINUTE);
+  assert.equal(r.events.filter(e => e.type === 'closing').length, 1);
+  const admitted = sim.state.guestsSpawned; sim.tick(120); assert.equal(sim.state.guestsSpawned, admitted);
+  sim.closeDay(); restore(sim);
+});
+
+test('daily accrual defers cash payments and consumes first-month prepaid rent exactly once', () => {
+  const sim = new CafeSimulation(), q = quoteOpening(), cash = sim.state.cash;
+  closeRest(sim); assert.equal(sim.state.cash, cash); assert.ok(sim.state.debt > 0); assert.ok(sim.state.loan.interestDue > 0);
+  advanceTo(sim, '2027-01-31'); closeRest(sim);
+  const month = sim.getMonthlyReport();
+  assert.equal(month.days, 31); assert.equal(month.openDays, 0);
+  assert.equal(month.rent, q.monthlyRent); assert.equal(month.utilities, q.monthlyUtilities); assert.equal(month.other, q.monthlyOther);
+  assert.equal(month.prepaidRentUsed, q.prepaidRent); assert.equal(sim.state.assets.prepaidRent, 0);
+  assert.equal(month.expensesPaid, q.monthlyUtilities + q.monthlyOther);
+  assert.equal(month.loanPrincipalPaid + month.loanInterestPaid, q.monthlyPayment);
+  assert.equal(month.ownerDraw, 150000);
+  assert.equal(month.netProfit, -month.ingredientCost - month.expenses - month.interestAccrued);
+  assert.equal(sim.state.cash, cash - q.monthlyUtilities - q.monthlyOther - q.monthlyPayment - 150000);
+  assert.equal(month.interestAccrued, Math.floor(q.loanPrincipal * 0.04 * 31 / 365));
+  assert.equal(sim.state.loan.principalArrears, 0); assertCash(sim); restore(sim);
+});
+
+test('a new calendar month resets monthly order/ad spend and charges the full second-month rent', () => {
+  const sim = new CafeSimulation(); sim.placeOrder({ beans: 1 }); sim.setAdBudget(1000); sim.simulateDay();
+  advanceTo(sim, '2027-02-01');
+  assert.equal(sim.state.purchaseSpent, 0); assert.equal(sim.state.marketing.monthSpent, 0); assert.equal(sim.getProcurementOverview().canRegularOrder, true);
+  assert.equal(sim.state.purchaseBudget, 200000); assert.equal(sim.placeOrder({ beans: 1 }).ok, true);
+  advanceTo(sim, '2027-02-28'); closeRest(sim);
+  const feb = sim.getMonthlyReport(); assert.equal(feb.days, 28); assert.equal(feb.rent, sim.getFinanceOverview().monthlyRent);
+  assert.equal(feb.prepaidRentUsed, 0); assert.equal(feb.expensesPaid, feb.expenses);
+  assertCash(sim); restore(sim);
+});
+
+test('calendar progression includes February 29 and uses the leap-year interest day count', () => {
+  const sim = new CafeSimulation(); sim.setOwnerDraw(0); advanceTo(sim, '2028-02-01');
+  const balance = sim.state.loan.balance, carry = sim.state.loan.interestCarry;
+  advanceTo(sim, '2028-02-29'); closeRest(sim);
+  const month = sim.getMonthlyReport(); assert.equal(month.days, 29);
+  assert.equal(month.interestAccrued, Math.floor(balance * 0.04 * 29 / 366 + carry + 1e-8));
+  assert.equal(sim.nextDay().ok, true); assert.equal(sim.state.date, '2028-03-01'); assertCash(sim); restore(sim);
+});
+
+test('unpaid expenses, unpaid interest and principal arrears stay distinct without duplicating principal', () => {
+  const sim = new CafeSimulation(); sim.setOwnerDraw(1000000); advanceTo(sim, '2027-02-01');
+  assert.equal(sim.state.cash, 0); const principal = sim.state.loan.balance;
+  advanceTo(sim, '2027-02-28'); closeRest(sim);
+  assert.equal(sim.state.loan.balance, principal, 'missed principal remains inside the original balance');
+  assert.ok(sim.state.loan.principalArrears > 0); assert.ok(sim.state.loan.interestDue > 0); assert.ok(sim.state.debt > 0);
+  const f = sim.getFinanceOverview(); assert.equal(f.loanTotalDue, principal + sim.state.loan.interestDue);
+  assert.equal(sim.getMonthlyReport().ownerDraw, 0); assert.equal(sim.getMonthlyReport().ownerDrawShortfall, 1000000);
+  assertCash(sim); restore(sim);
+});
+
+test('extra repayment pays accrued interest first and the last payment clears the rounded balance', () => {
+  const total = quoteOpening().totalCost, sim = new CafeSimulation(null, { ownCapital: total - 100000 });
+  closeRest(sim); const interest = sim.state.loan.interestDue, cash = sim.state.cash;
+  const r = sim.repayLoan(99000); assert.equal(r.ok, true); assert.equal(r.interest, interest); assert.equal(r.principal, 99000 - interest);
+  assert.equal(sim.state.cash, cash - 99000); assert.equal(sim.state.loan.balance, 1000 + interest);
+  advanceTo(sim, '2027-01-31'); closeRest(sim);
+  assert.equal(sim.state.loan.balance, 0); assert.equal(sim.state.loan.interestDue, 0); assert.equal(sim.state.loan.principalArrears, 0);
+  assert.equal(sim.state.loan.totalPrincipalPaid, 100000); assertCash(sim); restore(sim);
+});
+
+test('month-end reports include after-hours purchases, practice and extra loan repayments', () => {
+  const sim = new CafeSimulation(); advanceTo(sim, '2027-01-30');
+  sim.placeOrder({ beans: 1, milk: 1 }, 'emergency'); closeRest(sim); sim.nextDay(); closeRest(sim);
+  assert.equal(sim.practice('coffee').ok, true); assert.equal(sim.repayLoan(10000).ok, true);
+  const report = sim.getMonthlyReport();
+  assert.equal(report.inventoryValue, totalStockValue(sim)); assert.equal(report.loanBalance, sim.state.loan.balance);
+  assert.equal(report.closingCash, sim.state.cash); assert.equal(report.payables, sim.state.debt);
+  sim.nextDay(); assert.equal(sim.getMonthlyReport('2027-01').closingCash, report.closingCash); restore(sim);
+});
+
+test('one monthly contract prepays whole packs and fresh items arrive only in staged lots', () => {
+  const sim = new CafeSimulation(), start = sim.state.cash, oldMilk = sim.state.inventory.milk;
+  const q = sim.quoteOrder({ beans: 2, milk: 15 }); assert.equal(q.ok, true);
+  assert.equal(q.quantities.beans, INGREDIENTS.beans.pack * 2); assert.equal(q.deliveries.filter(d => d.ingredientId === 'milk').length, 15);
+  assert.equal(sim.placeOrder({ beans: 2, milk: 15 }).ok, true);
+  assert.equal(sim.state.cash, start - q.totalCost); assert.equal(sim.state.assets.prepaidProcurement, q.ingredientsCost);
+  assert.equal(sim.state.inventory.milk, oldMilk); assert.equal(sim.state.pendingDelivery.milk, 90);
+  let before = sim.serialize(); assert.equal(sim.placeOrder({ bread: 1 }).ok, false); assert.equal(sim.serialize(), before);
+  closeRest(sim); sim.nextDay();
+  assert.equal(sim.state.inventory.milk, oldMilk + 6); assert.equal(sim.state.pendingDelivery.milk, 84);
+  assert.equal(sim.state.inventory.beans, quoteOpening().openingStock.beans + 54);
+  assert.equal(sim.state.purchaseSpent, q.totalCost, 'monthly budget does not reset every morning');
+  assert.equal(sim.state.totals.ingredientCost, 0, 'delivery itself is not consumption');
+  assert.equal(sim.state.assets.prepaidProcurement, 84 * INGREDIENTS.milk.cost); assertCash(sim); restore(sim);
+});
+
+test('an emergency order has a two-game-hour lead time, landed material premium and separate shipping', () => {
+  const sim = new CafeSimulation(); sim.openDay(); const quantity = sim.state.inventory.greens, cash = sim.state.cash;
+  const q = sim.quoteOrder({ greens: 1 }, 'emergency'); assert.equal(q.ok, true); assert.equal(q.shipping, 1500);
+  assert.equal(q.ingredientsCost, INGREDIENTS.greens.pack * Math.ceil(INGREDIENTS.greens.cost * 1.15));
+  assert.equal(sim.placeOrder({ greens: 1 }, 'emergency').ok, true); assert.equal(sim.state.cash, cash - q.totalCost);
+  sim.requestClosing(); sim.tick(199); assert.equal(sim.state.inventory.greens, quantity);
+  sim.tick(1); assert.equal(sim.state.inventory.greens, quantity + INGREDIENTS.greens.pack); assert.equal(sim.state.pendingDelivery.greens, 0);
+  assert.equal(sim.state.totals.shipping, 1500); assert.equal(sim.state.totals.ingredientCost, 0);
+  assert.equal(sim.state.stockLots.find(l => l.source === 'emergency').unitCost, Math.ceil(INGREDIENTS.greens.cost * 1.15));
+  sim.closeDay(); assertCash(sim); restore(sim);
+});
+
+test('an after-hours emergency delivery waits until next morning', () => {
+  const sim = new CafeSimulation(); closeRest(sim); const beans = sim.state.inventory.beans;
+  assert.equal(sim.placeOrder({ beans: 1 }, 'emergency').ok, true); assert.equal(sim.state.inventory.beans, beans);
+  assert.equal(sim.state.deliveries[0].date, '2027-01-02'); sim.nextDay(); assert.equal(sim.state.inventory.beans, beans + 27); restore(sim);
+});
+
+test('FEFO consumption uses the earlier lot and expiry records acquisition cost once', () => {
+  const sim = new CafeSimulation(); closeRest(sim); sim.placeOrder({ milk: 1 }, 'emergency'); sim.nextDay(); closeRest(sim);
+  const initialLot = sim.state.stockLots.find(l => l.ingredientId === 'milk' && l.source === 'opening');
+  const emergencyLot = sim.state.stockLots.find(l => l.ingredientId === 'milk' && l.source === 'emergency');
+  const original = initialLot.quantity, late = emergencyLot.quantity;
+  const before = sim.state.totals.ingredientCost;
+  assert.equal(sim.practice('coffee').ok, true);
+  assert.equal(initialLot.quantity, original - 2); assert.equal(emergencyLot.quantity, late);
+  assert.equal(sim.state.totals.ingredientCost - before, 3 * INGREDIENTS.beans.cost + 2 * INGREDIENTS.milk.cost);
+  advanceTo(sim, '2027-01-04');
+  assert.ok(!sim.state.stockLots.some(l => l.id === initialLot.id)); assert.ok(sim.state.stockLots.some(l => l.id === emergencyLot.id));
+  assert.ok(sim.state.totals.wasteCost >= (original - 2) * INGREDIENTS.milk.cost); assertCash(sim); restore(sim);
+});
+
+test('invalid cart keys, fractional packs, budget overflow and impossible single-delivery capacity are atomic', () => {
+  const sim = new CafeSimulation(null, { ownCapital: 10000000 }); sim.setBudget(10000000);
+  for (const cart of [{ constructor: 1 }, JSON.parse('{"__proto__":2}'), { beans: -1 }, { beans: 0.5 }, { beans: Infinity }, { beans: 1001 }, {}, { milk: 300 }]) {
+    const before = sim.serialize(); assert.equal(sim.placeOrder(cart, 'emergency').ok, false); assert.equal(sim.serialize(), before);
   }
-  assert.equal(sim.placeOrder({ beans: 1 }).ok, true);
-  const before = sim.serialize();
-  assert.equal(sim.setBudget(400).ok, false, 'budget cannot be lowered below already committed spending');
-  assert.equal(sim.setBudget(sim.state.cash + 1000).ok, false);
-  assert.equal(sim.serialize(), before);
+  sim.setBudget(0); const before = sim.serialize(); assert.equal(sim.placeOrder({ beans: 1 }).ok, false); assert.equal(sim.serialize(), before);
 });
 
-test('saving and resuming retain the same deterministic active shift and completed orders', () => {
-  const a = new CafeSimulation();
-  const c = firstOrder(a);
-  a.startCooking(c.menuId);
-  a.tick(2.5);
-  const b = new CafeSimulation(a.serialize());
-  assert.deepEqual(b.state, a.state);
-  a.tick(90);
-  b.tick(90);
-  assert.deepEqual(b.state, a.state);
-  a.requestClosing();
-  a.closeDay();
-  a.placeOrder({ beans: 2 });
-  const restored = new CafeSimulation(JSON.parse(a.serialize()));
-  assert.deepEqual(restored.state, a.state);
-  restored.nextDay();
-  a.nextDay();
-  assert.deepEqual(restored.state, a.state);
+test('storage overflow from competing deliveries is written off without creating stock or refund money', () => {
+  const sim = new CafeSimulation(); sim.openDay(); sim.requestClosing();
+  assert.equal(sim.placeOrder({ milk: 100 }, 'emergency').ok, true); assert.equal(sim.placeOrder({ milk: 100 }, 'emergency').ok, true);
+  sim.tick(200); const overview = sim.getProcurementOverview();
+  assert.ok(overview.storage.cold.used <= overview.storage.cold.capacity + 1e-8); assert.ok(sim.state.totals.wasteCost > 0);
+  assert.equal(sim.state.assets.prepaidProcurement, 0); sim.closeDay(); assertCash(sim); restore(sim);
 });
 
-test('malformed saves reject negative inventory, NaN, impossible jobs, and duplicate active tables', () => {
-  const sim = new CafeSimulation();
-  const c = firstOrder(sim);
-  const mutate = (fn) => {
-    const saved = JSON.parse(sim.serialize());
-    fn(saved.state);
-    assert.throws(() => new CafeSimulation(saved));
-  };
-  mutate((s) => { s.cash = -1; });
-  mutate((s) => { s.inventory.beans = -1; });
-  mutate((s) => { s.reputation = NaN; });
-  mutate((s) => { s.customers.push({ ...s.customers[0], id: 'c99' }); });
-  mutate((s) => { s.jobs.coffee = { menuId: 'toast', total: 7, remaining: 0, ready: true }; });
-  mutate((s) => { s.customers[0].waitRemaining = s.customers[0].waitTotal + 100; });
-  assert.throws(() => new CafeSimulation('{broken'));
-  assert.throws(() => new CafeSimulation({ version: 999, state: sim.state }));
-  assert.equal(c.status, 'ordered');
+test('quality improves price acceptance, while extreme price rises reduce demand', () => {
+  const sim = new CafeSimulation(); const initial = sim.getMenuDetails('coffee');
+  sim.setMenuPrice('coffee', 1100); const high = sim.getMenuDetails('coffee'); assert.ok(high.acceptance < initial.acceptance);
+  closeRest(sim); for (let i = 0; i < 4; i++) assert.equal(sim.practice('coffee').ok, true);
+  const practiced = sim.getMenuDetails('coffee'); assert.ok(practiced.quality > high.quality); assert.ok(practiced.acceptance > high.acceptance);
+  assert.ok(practiced.acceptance < initial.acceptance, 'practice does not make unlimited pricing acceptable');
+  assert.equal(sim.practice('coffee').ok, false); assert.equal(sim.state.afterHoursMinutes, 0); restore(sim);
 });
 
-test('insufficient expense cash is an explicit payable, and receipts repay it without negative cash', () => {
-  const saved = JSON.parse(new CafeSimulation().serialize());
-  saved.state.cash = 100;
-  saved.state.purchaseBudget = 100;
-  saved.state.totals.startCash = 100;
-  const sim = new CafeSimulation(saved);
-  sim.openDay();
-  sim.requestClosing();
-  sim.closeDay();
-  assert.equal(sim.state.cash, 0);
-  assert.equal(sim.state.debt, SMALL_RENT - 100);
-  assert.equal(sim.getSummary().expenses, SMALL_RENT);
-  assert.equal(new CafeSimulation(sim.serialize()).state.debt, 600);
-  sim.nextDay();
-  const c = firstOrder(sim);
-  sim.requestClosing();
-  cookAndServe(sim, c);
-  const receipt = finishMeal(sim, c);
-  assert.equal(sim.state.cash, Math.max(0, receipt.amount - 600));
-  assert.equal(sim.state.debt, Math.max(0, 600 - receipt.amount));
-  assert.equal(sim.state.totals.debtPaid, Math.min(600, receipt.amount));
-  assertRoundTrip(sim);
+test('practice and development consume stock, time and cash; closed-night time resets only on next day', () => {
+  const sim = new CafeSimulation(); assert.equal(sim.practice('service').ok, false); closeRest(sim);
+  const cash = sim.state.cash, beans = sim.state.inventory.beans, ingredient = sim.state.totals.ingredientCost;
+  assert.equal(sim.developMenu('coffee').ok, true); assert.equal(sim.state.cash, cash - menuFor('coffee').developmentCost);
+  assert.equal(sim.state.inventory.beans, beans - 2); assert.equal(sim.state.totals.ingredientCost, ingredient + 2 * INGREDIENTS.beans.cost);
+  assert.equal(sim.state.totals.research, menuFor('coffee').developmentCost); assert.equal(sim.state.afterHoursMinutes, 60);
+  assert.equal(sim.practice('service').ok, true); assert.equal(sim.postSNS().ok, true); assert.equal(sim.state.afterHoursMinutes, 15);
+  const before = sim.serialize(); assert.equal(sim.developMenu('coffee').ok, false); assert.equal(sim.serialize(), before);
+  sim.nextDay(); assert.equal(sim.state.afterHoursMinutes, 120); assert.equal(sim.practice('service').ok, false); assertCash(sim); restore(sim);
 });
 
-test('prep and closed states do not advance timers; invalid elapsed values leave simulation intact', () => {
-  const sim = new CafeSimulation();
-  const before = sim.serialize();
-  sim.tick(60);
-  assert.equal(sim.serialize(), before);
-  for (const value of [NaN, Infinity, -1, '3', 3601]) {
-    assert.equal(sim.tick(value).ok, false);
-    assert.equal(sim.serialize(), before);
+test('a locked menu needs two material-consuming development sessions before sale', () => {
+  const sim = new CafeSimulation(); assert.equal(sim.state.menu.matcha.unlocked, false);
+  assert.equal(sim.setMenuEnabled('matcha', true).ok, false); sim.placeOrder({ matcha: 1, milk: 1 }); closeRest(sim); sim.nextDay(); closeRest(sim);
+  const before = sim.state.inventory.matcha;
+  assert.equal(sim.developMenu('matcha').ok, true); assert.equal(sim.state.menu.matcha.development, 50); assert.equal(sim.state.menu.matcha.unlocked, false);
+  assert.equal(sim.developMenu('matcha').ok, true); assert.equal(sim.state.menu.matcha.unlocked, true); assert.equal(sim.state.menu.matcha.enabled, true);
+  assert.equal(sim.state.inventory.matcha, before - 4); assert.equal(sim.state.afterHoursMinutes, 0); assertCash(sim); restore(sim);
+});
+
+test('free SNS posts have diminishing recognition and share the same finite evening time', () => {
+  const sim = new CafeSimulation(); closeRest(sim); const cash = sim.state.cash;
+  const a = sim.postSNS(), b = sim.postSNS(); assert.equal(a.ok, true); assert.ok(b.awarenessGain < a.awarenessGain);
+  for (let i = 0; i < 6; i++) assert.equal(sim.postSNS().ok, true);
+  const before = sim.serialize(); assert.equal(sim.postSNS().ok, false); assert.equal(sim.serialize(), before);
+  assert.equal(sim.state.cash, cash); assert.equal(sim.state.afterHoursMinutes, 0); assert.ok(sim.state.marketing.followers > 35); restore(sim);
+});
+
+test('paid advertising spends cash only on trading days and cannot create guaranteed sales', () => {
+  const sim = new CafeSimulation(); sim.setAdBudget(20000); const start = sim.state.cash;
+  closeRest(sim); assert.equal(sim.state.cash, start); assert.equal(sim.state.marketing.monthSpent, 0); sim.nextDay();
+  for (const m of MENU) if (sim.state.menu[m.id].unlocked) sim.setMenuEnabled(m.id, false);
+  sim.simulateDay(); assert.equal(sim.state.totals.advertising, 20000); assert.equal(sim.state.totals.revenue, 0);
+  assert.ok(sim.state.marketing.reach > 0); assert.ok(sim.state.marketing.inquiries > 0);
+  for (let i = 0; i < 15; i++) { sim.nextDay(); sim.simulateDay(); }
+  assert.equal(sim.state.marketing.monthSpent, 300000); assert.equal(sim.state.totals.advertising, 0); assertCash(sim); restore(sim);
+});
+
+test('location drives demand while floor area changes physical capacity, and prices can deter visits', () => {
+  const small = new CafeSimulation(), large = new CafeSimulation(null, { sizeId: 'large' }), city = new CafeSimulation(null, { locationId: 'city' });
+  assert.equal(small.getDemandForecast().potential, large.getDemandForecast().potential);
+  assert.ok(large.getDemandForecast().capacity > small.getDemandForecast().capacity); assert.ok(city.getDemandForecast().potential > small.getDemandForecast().potential);
+  const expected = city.getDemandForecast().expected;
+  for (const m of MENU) city.setMenuPrice(m.id, 5000);
+  assert.ok(city.getDemandForecast().expected < expected / 3);
+});
+
+test('admitted parties never overlap tables or exceed the shop seat count', () => {
+  const sim = new CafeSimulation(null, { locationId: 'city' }); sim.openDay();
+  for (let i = 0; i < 900; i++) {
+    sim.tick(1); if (i % 4 === 0) sim._autoOwnerStep();
+    const seated = sim.state.customers.filter(c => c.status !== 'leaving');
+    assert.equal(new Set(seated.map(c => c.table)).size, seated.length);
+    assert.ok(seated.reduce((sum, c) => sum + c.quantity, 0) <= SHOP_SIZES.small.seats);
   }
-  sim.openDay();
+  sim.closeDay(); assert.ok(sim.state.totals.lostFull > 0); assertCash(sim); restore(sim);
+});
+
+test('auto service uses the real cooking/checkout engine and records losses and ingredient cost', () => {
+  const sim = new CafeSimulation(), start = performance.now();
+  const result = sim.simulateDay(); assert.equal(result.ok, true); assert.equal(sim.state.phase, 'closed');
+  assert.ok(sim.state.totals.revenue > 0); assert.ok(sim.state.totals.ingredientCost > 0); assert.ok(sim.state.totals.paid > 0);
+  assert.ok(sim.state.totals.lost > 0); assert.equal(sim.state.totals.paid, sim.state.totals.ratingCount);
+  const sales = MENU.reduce((sum, m) => sum + sim.state.menu[m.id].salesCount * sim.state.menu[m.id].price, 0);
+  assert.equal(sim.state.totals.revenue, sales); assert.equal(sim.state.loan.totalPrincipalPaid, 0);
+  assert.ok(performance.now() - start < 5000); assertCash(sim); restore(sim);
+});
+
+test('staff have counted shifts, hourly wages, actual actions and no wages on a rest day', () => {
+  const sim = new CafeSimulation(); assert.equal(sim.hireStaff('hall', 4).ok, true); assert.equal(sim.hireStaff('kitchen', 6).ok, true);
+  assert.equal(sim.hireStaff('hall').ok, false); const c = firstOrder(sim);
+  assert.equal(sim.setStaffHours('hall', 8).ok, false); assert.equal(sim.dismissStaff('hall').ok, false);
+  assert.equal(sim.state.staff.shift.hall, 1); assert.equal(sim.state.staff.shiftHours.kitchen, 6);
+  for (let i = 0; i < 170; i++) sim.tick(1);
+  assert.ok(sim.state.staff.lastActions.kitchen.some(a => a.kind === 'cook'));
+  assert.ok(sim.state.staff.lastActions.hall.some(a => a.kind === 'serve' || a.kind === 'checkout'));
+  assert.equal(sim.state.totals.paid, c.quantity);
   sim.closeDay();
-  const closed = sim.serialize();
-  sim.tick(60);
-  assert.equal(sim.serialize(), closed);
+  const expected = Math.round(4 * LOCATIONS.residential.hourlyWage.hall * 1.12) + Math.round(6 * LOCATIONS.residential.hourlyWage.kitchen * 1.12);
+  assert.equal(sim.state.totals.wages, expected); assert.equal(sim.state.totals.expensesPaid, STAFF_ROLES.hall.hiringFee + STAFF_ROLES.kitchen.hiringFee);
+  sim.nextDay(); closeRest(sim); assert.equal(sim.state.totals.wages, 0); assertCash(sim); restore(sim);
 });
 
-test('a depleted business reports the exact minimum restock need and recognizes useful deliveries', () => {
-  const saved = JSON.parse(new CafeSimulation().serialize());
-  for (const id of Object.keys(INGREDIENTS)) saved.state.inventory[id] = 0;
-  saved.state.cash = 0;
-  saved.state.purchaseBudget = 0;
-  saved.state.totals.startCash = 0;
-  const sim = new CafeSimulation(saved);
-  assert.equal(sim.getRecoveryStatus().stranded, true);
-  assert.equal(sim.getRecoveryStatus().minimumRestockCost, 450);
-  saved.state.cash = saved.state.totals.startCash = saved.state.purchaseBudget = 450;
-  const funded = new CafeSimulation(saved);
-  assert.equal(funded.getRecoveryStatus().canContinue, true);
-  assert.equal(funded.placeOrder({ beans: 1 }).ok, true);
-  assert.equal(funded.getRecoveryStatus().canSellNow, false);
-  assert.equal(funded.getRecoveryStatus().canSellTomorrow, true);
-  assert.equal(funded.getRecoveryStatus().stranded, false);
-  assert.equal(new CafeSimulation(funded.serialize()).getRecoveryStatus().stranded, false);
+test('staff stop working when their committed shift ends', () => {
+  const sim = new CafeSimulation(); sim.hireStaff('hall', 4); sim.openDay();
+  assert.equal(sim._activeStaff('hall'), 1); sim.tick(4 * 60 / MINUTES_PER_SECOND);
+  assert.equal(sim._activeStaff('hall'), 0); sim.closeDay(); restore(sim);
 });
 
-test('imported history cannot inject UI markup and accounting/counter types stay consistent', () => {
-  const sim = new CafeSimulation();
-  sim.openDay();
-  sim.closeDay();
-  const malformedHistory = JSON.parse(sim.serialize());
-  malformedHistory.state.history[0].paid = '<img src=x onerror=alert(1)>';
-  assert.throws(() => new CafeSimulation(malformedHistory));
-  const malformedTotals = JSON.parse(sim.serialize());
-  malformedTotals.state.totals.served = 1.5;
-  assert.throws(() => new CafeSimulation(malformedTotals));
-  const malformedCash = JSON.parse(sim.serialize());
-  malformedCash.state.cash += 100;
-  assert.throws(() => new CafeSimulation(malformedCash));
+test('expansion and equipment purchase use quoted cash, assets and unchanged original loan terms', () => {
+  const sim = new CafeSimulation(null, { ownCapital: 20000000 }), loan = { ...sim.state.loan };
+  const q = sim.getExpansionQuote('medium'), cash = sim.state.cash, originalFixed = sim.getFinanceOverview().monthlyRent;
+  assert.equal(sim.expandShop('medium').ok, true); assert.equal(sim.state.cash, cash - q.cost); assert.equal(sim.getFinanceOverview().monthlyRent, q.monthlyRent);
+  assert.ok(q.monthlyRent > originalFixed); assert.equal(sim.state.totals.capitalSpending, q.fitout + q.furniture); assert.equal(sim.state.totals.depositAdded, q.deposit);
+  const upgrade = sim.getUpgradeQuote('coffee', 'premium'), before = sim.state.cash, duration = sim.getCookingDuration('coffee');
+  assert.equal(sim.upgradeEquipment('coffee', 'premium').ok, true); assert.equal(sim.state.cash, before - upgrade.cost);
+  assert.ok(sim.getCookingDuration('coffee') < duration); assert.deepEqual(sim.state.loan, loan);
+  const oldCapacity = sim.getProcurementOverview().storage.cold.capacity; sim.upgradeEquipment('refrigeration', 'premium');
+  assert.ok(sim.getProcurementOverview().storage.cold.capacity > oldCapacity); assertCash(sim); restore(sim);
 });
 
-function fundedGame(amount, sizeId = 'small') {
-  const saved = JSON.parse(new CafeSimulation(null, { sizeId }).serialize());
-  saved.state.cash = saved.state.totals.startCash = amount;
-  saved.state.purchaseBudget = Math.min(amount, 5000);
-  return new CafeSimulation(saved);
-}
+test('washing equipment changes repeated table-cleaning throughput', () => {
+  const sim = new CafeSimulation(null, { ownCapital: 10000000 }); sim.openDay(); sim.state.dirtyTables = [1, 3];
+  assert.equal(sim.cleanTable(1).ok, true); assert.equal(sim.cleanTable(3).ok, false); sim.tick(6); assert.equal(sim.cleanTable(3).ok, true);
+  sim.closeDay(); sim.upgradeEquipment('washing', 'premium'); sim.nextDay(); sim.openDay(); sim.state.dirtyTables = [1, 3];
+  assert.equal(sim.cleanTable(1).ok, true); sim.tick(2.1); assert.equal(sim.cleanTable(3).ok, true); sim.closeDay(); restore(sim);
+});
 
-function assertRoundTrip(sim) {
-  assert.deepEqual(new CafeSimulation(sim.serialize()).state, sim.state);
-}
+test('saved operations resume deterministically with pending cooking, customers and deliveries', () => {
+  const sim = new CafeSimulation(); sim.placeOrder({ milk: 6, beans: 2 }); const c = firstOrder(sim, 5); sim.startCooking(c.menuId); sim.tick(1);
+  const copy = restore(sim); sim.tick(12.75); copy.tick(12.75); assert.deepEqual(copy.state, sim.state);
+  for (const current of [sim, copy]) { current.collectDish(menuFor(c.menuId).station); current.serve(c.id); current.tick(100); current.closeDay(); current.nextDay(); }
+  assert.deepEqual(copy.state, sim.state); restore(sim);
+});
 
-test('each new opening purchases equipment and fitout with own investment plus the quoted loan', () => {
-  for (const [sizeId, expectedPrincipal] of [['small', 36000], ['medium', 66000], ['large', 102000]]) {
-    const quote = quoteOpening(sizeId);
-    const sim = new CafeSimulation(null, { sizeId });
-    assert.equal(quote.loanPrincipal, expectedPrincipal);
-    assert.equal(quote.equipmentCost + quote.fitoutCost, quote.totalCost);
-    assert.equal(quote.loanPrincipal + quote.investment, quote.totalCost);
-    assert.equal(quote.investment + quote.workingCash, quote.ownCapital);
-    assert.equal(sim.state.cash, 18000);
-    assert.equal(sim.state.loan.balance, expectedPrincipal);
-    assert.equal(sim.state.shop.sizeId, sizeId);
-    assert.equal(sim.state.totals.revenue, 0, 'borrowed startup financing is never sales');
-    sim.openDay();
-    for (let i = 0; i < 8; i++) sim._spawnCustomer();
-    assert.deepEqual(sim.state.customers.map(c => c.table), [...SHOP_SIZES[sizeId].tableIds]);
-    assertRoundTrip(sim);
+test('strict v3 saves reject old versions, forged accounting, corrupt lots and invalid state ranges', () => {
+  const sim = new CafeSimulation(); sim.simulateDay(); sim.placeOrder({ beans: 1 });
+  assert.throws(() => new CafeSimulation({ version: 2, state: sim.state }), /v3/);
+  assert.throws(() => new CafeSimulation('not json'));
+  const changes = [s => s.cash++, s => s.inventory.beans++, s => s.assets.prepaidProcurement++, s => s.loan.balance++,
+    s => s.loan.principalArrears = s.loan.balance + 1, s => s.staff.hired.hall = 3,
+    s => s.menu.matcha.enabled = true, s => s.skills.coffee = 101, s => s.afterHoursMinutes = 121,
+    s => s.stockLots[0].unitCost++, s => s.deliveries[0].quantity++, s => s.date = '2027-02-30',
+    s => s.months['2027-01'].revenue++, s => s.history[0].operatingProfit++, s => s.purchaseBudget = 1];
+  for (const mutate of changes) { const save = JSON.parse(sim.serialize()); mutate(save.state); assert.throws(() => new CafeSimulation(save)); }
+  restore(sim);
+});
+
+test('a month of rest days, actual service, procurement, staffing, practice and marketing remains balanced', () => {
+  const sim = new CafeSimulation(); sim.setOwnerDraw(100000); sim.setAdBudget(500); sim.hireStaff('hall', 4);
+  assert.equal(sim.placeOrder(sim.suggestMonthlyOrder()).ok, true);
+  for (let day = 1; day <= 35; day++) {
+    if (day % 7 === 0) sim.restDay(); else sim.simulateDay();
+    sim.postSNS(); sim.practice('service'); assertCash(sim); restore(sim);
+    if (day < 35) { sim.nextDay(); if (!sim.getProcurementOverview().regularOrdered) { sim.setBudget(250000); sim.placeOrder(sim.suggestMonthlyOrder()); } }
   }
-  assert.throws(() => quoteOpening('constructor'));
-  assert.throws(() => new CafeSimulation(null, { sizeId: 'invalid' }));
-});
-
-test('closing charges loan interest and principal once while keeping principal outside profit', () => {
-  const sim = new CafeSimulation();
-  assert.equal(sim.getFinanceOverview().estimatedDailyOutflow, 1736);
-  sim.openDay();
-  const close = sim.closeDay();
-  assert.equal(close.summary.rent, 700);
-  assert.equal(close.summary.interestAccrued, 36);
-  assert.equal(close.summary.loanPrincipalPaid, 1000);
-  assert.equal(close.summary.loanInterestPaid, 36);
-  assert.equal(close.summary.loanPaid, 1036);
-  assert.equal(close.summary.operatingProfit, -700);
-  assert.equal(close.summary.netProfit, -736);
-  assert.equal(sim.state.cash, 16264);
-  assert.equal(sim.state.loan.balance, 35000);
-  assert.equal(sim.state.loan.principalArrears, 0);
-  const before = sim.serialize();
-  assert.equal(sim.closeDay().ok, false);
-  assert.equal(sim.serialize(), before);
-  assertRoundTrip(sim);
-  sim.nextDay();
-  assert.equal(sim.getFinanceOverview().estimatedInterest, 35);
-  assert.equal(sim.getFinanceOverview().estimatedDailyPayment, 1035);
-});
-
-test('partial payments preserve unpaid interest and principal separately without duplicating debt', () => {
-  const sim = fundedGame(705);
-  sim.openDay();
-  sim.closeDay();
-  assert.equal(sim.state.cash, 0);
-  assert.equal(sim.state.debt, 0, 'rent was fully paid');
-  assert.equal(sim.state.loan.balance, 36000);
-  assert.equal(sim.state.loan.interestDue, 31);
-  assert.equal(sim.state.loan.principalArrears, 1000);
-  assert.equal(sim.state.loan.totalInterestPaid, 5);
-  assertRoundTrip(sim);
-  sim.nextDay(); sim.openDay(); sim.closeDay();
-  assert.equal(sim.state.debt, 700, 'only unpaid operating bills become operating debt');
-  assert.equal(sim.state.loan.balance, 36000, 'overdue scheduled principal is already inside balance');
-  assert.equal(sim.state.loan.principalArrears, 2000);
-  assert.equal(sim.state.loan.interestDue, 67);
-  assert.equal(sim.state.loan.totalInterestAccrued, 72);
-  assertRoundTrip(sim);
-});
-
-test('a partial principal payment and early repayment clear arrears before remaining principal', () => {
-  const sim = fundedGame(800);
-  sim.openDay(); sim.closeDay();
-  assert.equal(sim.state.loan.balance, 35936);
-  assert.equal(sim.state.loan.principalArrears, 936);
-  assert.equal(sim.state.totals.loanPrincipalPaid, 64);
-  assertRoundTrip(sim);
-  sim.nextDay();
-  const customer = firstOrder(sim);
-  sim.requestClosing(); cookAndServe(sim, customer);
-  finishMeal(sim, customer);
-  sim.closeDay();
-  assertRoundTrip(sim);
-  const save = JSON.parse(sim.serialize());
-  save.state.cash += 10000; save.state.totals.startCash += 10000;
-  const funded = new CafeSimulation(save);
-  const unpaidInterest = funded.state.loan.interestDue;
-  const priorArrears = funded.state.loan.principalArrears;
-  const balance = funded.state.loan.balance;
-  assert.equal(funded.repayLoan(unpaidInterest + priorArrears + 10).ok, true);
-  assert.equal(funded.state.loan.interestDue, 0);
-  assert.equal(funded.state.loan.principalArrears, 0);
-  assert.equal(funded.state.loan.balance, balance - priorArrears - 10);
-  assertRoundTrip(funded);
-});
-
-test('full early payoff stops all future interest and repayment, and invalid payments are atomic', () => {
-  const sim = fundedGame(50000);
-  for (const amount of [-1, 0, 0.5, Infinity, NaN, '100', 36001, 50001]) {
-    const before = sim.serialize();
-    assert.equal(sim.repayLoan(amount).ok, false);
-    assert.equal(sim.serialize(), before);
-  }
-  assert.equal(sim.repayLoan(36000).ok, true);
-  assert.equal(sim.state.cash, 14000);
-  assert.equal(sim.state.loan.balance, 0);
-  assert.equal(sim.state.loan.totalPrincipalPaid, 36000);
-  assert.equal(sim.getSummary().operatingProfit, 0);
-  assert.equal(sim.getFinanceOverview().estimatedDailyPayment, 0);
-  sim.openDay();
-  assert.equal(sim.repayLoan(1).ok, false);
-  sim.closeDay();
-  assert.equal(sim.state.cash, 13300);
-  assert.equal(sim.getSummary().interestAccrued, 0);
-  assertRoundTrip(sim);
-  sim.nextDay(); sim.openDay(); sim.closeDay();
-  assert.equal(sim.state.cash, 12600);
-  assert.equal(sim.getSummary().loanPaid, 0);
-  assert.equal(sim.state.loan.totalInterestAccrued, 0);
-  assertRoundTrip(sim);
-});
-
-test('hiring costs money immediately, respects shop capacity, and wage commitments survive dismissal', () => {
-  const sim = new CafeSimulation();
-  assert.equal(sim.hireStaff('hall').ok, true);
-  assert.equal(sim.state.cash, 16000);
-  assert.equal(sim.getSummary().hiringFees, 2000);
-  const hired = sim.serialize();
-  for (const role of ['hall', 'kitchen', 'constructor']) {
-    assert.equal(sim.hireStaff(role).ok, false);
-    assert.equal(sim.serialize(), hired);
-  }
-  assert.equal(sim.getFinanceOverview().dailyWages, 800);
-  sim.openDay();
-  assert.equal(sim.dismissStaff('hall').ok, false);
-  assert.equal(sim.hireStaff('kitchen').ok, false);
-  sim.closeDay();
-  assert.equal(sim.getSummary().wages, 800);
-  assert.equal(sim.getSummary().expenses, 3500);
-  assert.equal(sim.state.cash, 13464);
-  assert.equal(sim.dismissStaff('hall').ok, true);
-  assert.equal(sim.getSummary().wages, 800, 'completed work cannot be unpaid by changing tomorrow roster');
-  assert.equal(sim.state.history[0].wages, 800);
-  assert.equal(sim.getFinanceOverview().dailyWages, 0);
-  assertRoundTrip(sim);
-  sim.nextDay(); sim.openDay(); sim.closeDay();
-  assert.equal(sim.getSummary().wages, 0);
-  const poor = fundedGame(1000);
-  const before = poor.serialize();
-  assert.equal(poor.hireStaff('hall').ok, false);
-  assert.equal(poor.serialize(), before);
-});
-
-test('hall staff actually takes orders, checks out customers, and cleans tables on its shift', () => {
-  const sim = new CafeSimulation();
-  sim.hireStaff('hall'); sim.openDay(); sim.requestClosing();
-  let tick = sim.tick(12);
-  const customer = sim.state.customers[0];
-  assert.equal(customer.status, 'ordered');
-  assert.ok(tick.events.some(event => event.type === 'staffAction' && event.kind === 'order'));
-  assert.equal(sim.state.staff.lastAction.kind, 'order');
-  cookAndServe(sim, customer);
-  const cash = sim.state.cash;
-  sim.tick(customer.eatRemaining + 12);
-  assert.equal(sim.state.totals.paid, 1);
-  assert.ok(sim.state.cash > cash);
-  sim.tick(12);
-  assert.equal(sim.state.dirtyTables.length, 0);
-  assert.equal(sim.state.totals.cleaned, 1);
-  assert.equal(sim.state.staff.lastAction.kind, 'clean');
-  assertRoundTrip(sim);
-});
-
-test('kitchen help shortens real cooking jobs and a preopening dismissal receives no wage', () => {
-  const sim = new CafeSimulation();
-  sim.hireStaff('kitchen'); sim.openDay();
-  assert.equal(sim.getCookingDuration('latte'), 6);
-  assert.equal(sim.getCookingDuration('toast'), 5.25);
-  assert.equal(sim.startCooking('latte').duration, 6);
-  sim.tick(5.75);
-  assert.equal(sim.state.jobs.coffee.ready, false);
-  sim.tick(0.25);
-  assert.equal(sim.state.jobs.coffee.ready, true);
-  assertRoundTrip(sim);
-  sim.closeDay();
-  assert.equal(sim.getSummary().wages, 1000);
-  const dismissed = new CafeSimulation();
-  dismissed.hireStaff('hall'); dismissed.dismissStaff('hall'); dismissed.openDay(); dismissed.closeDay();
-  assert.equal(dismissed.getSummary().hiringFees, 2000);
-  assert.equal(dismissed.getSummary().wages, 0);
-});
-
-test('expansion purchases only additional assets and locks old shift rent and original loan terms', () => {
-  const sim = fundedGame(120000);
-  sim.openDay();
-  const open = sim.serialize();
-  assert.equal(sim.expandShop('medium').ok, false);
-  assert.equal(sim.serialize(), open);
-  sim.closeDay();
-  const cash = sim.state.cash;
-  const loan = structuredClone(sim.state.loan);
-  assert.equal(sim.expandShop('medium').cost, 30000);
-  assert.equal(sim.state.cash, cash - 30000);
-  assert.deepEqual(sim.state.loan, loan);
-  assert.equal(sim.getSummary().rent, 700, 'today rent stays at the size used today');
-  assert.equal(sim.getSummary().capitalSpending, 30000);
-  assert.equal(sim.getSummary().operatingProfit, -700, 'capital investment is outside operating profit');
-  assert.equal(sim.getFinanceOverview().dailyExpense, 1000);
-  assert.equal(sim.hireStaff('hall').ok, true);
-  assert.equal(sim.hireStaff('kitchen').ok, true);
-  assertRoundTrip(sim);
-  sim.nextDay(); sim.openDay();
-  sim._spawnCustomer(); sim._spawnCustomer();
-  assert.deepEqual(sim.state.customers.map(c => c.table), [1, 2, 3]);
-  sim.closeDay();
-  assert.equal(sim.getSummary().rent, 1000);
-  assert.equal(sim.getSummary().wages, 1800);
-  assert.equal(sim.state.loan.dailyPrincipal, 1000);
-  assert.equal(sim.expandShop('large').cost, 36000);
-  const expanded = sim.serialize();
-  for (const id of ['large', 'medium', 'small', 'constructor']) {
-    assert.equal(sim.expandShop(id).ok, false);
-    assert.equal(sim.serialize(), expanded);
-  }
-  assertRoundTrip(sim);
-  const poor = new CafeSimulation();
-  const before = poor.serialize();
-  assert.equal(poor.expandShop('medium').ok, false);
-  assert.equal(poor.serialize(), before);
-});
-
-test('v2 saves reject loan provenance, cashflow, staff-roster, and accounting forgeries', () => {
-  const sim = new CafeSimulation(null, { sizeId: 'small' });
-  sim.hireStaff('hall'); sim.openDay(); sim.tick(12); sim.closeDay();
-  const mutate = (fn) => { const save = JSON.parse(sim.serialize()); fn(save.state); assert.throws(() => new CafeSimulation(save)); };
-  mutate(s => { s.loan.balance--; });
-  mutate(s => { s.loan.totalPrincipalPaid++; });
-  mutate(s => { s.loan.totalInterestPaid++; });
-  mutate(s => { s.loan.originalPrincipal += 1000; s.loan.balance += 1000; });
-  mutate(s => { s.loan.dailyPrincipal = 1; });
-  mutate(s => { s.loan.interestDue = -1; });
-  mutate(s => { s.loan.principalArrears = s.loan.balance + 1; });
-  mutate(s => { s.shop.openingSizeId = 'medium'; });
-  mutate(s => { s.staff.hired.kitchen = true; });
-  mutate(s => { s.staff.shift.kitchen = true; s.totals.wages += 1000; s.totals.expenses += 1000; s.debt += 1000; });
-  mutate(s => { s.totals.loanPrincipalPaid++; });
-  mutate(s => { s.totals.interestAccrued++; });
-  mutate(s => { s.history[0].netProfit++; });
-  assertRoundTrip(sim);
-});
-
-// Produced by the original v1 engine at commit 1b38899, after a debt-bearing day and an active second-day job.
-const LEGACY_V1_ACTIVE = {"version":1,"state":{"day":2,"phase":"open","minute":548.3999999999987,"elapsed":7,"cash":0,"debt":1100,"reputation":4.12,"inventory":{"beans":14,"milk":13,"matcha":7,"bread":16,"butter":12,"eggs":8,"greens":8,"cake":8},"customers":[{"id":"c2","name":"ハル","table":1,"menuId":"matcha","status":"ordered","waitRemaining":160.55083905509673,"waitTotal":162.55083905509673,"arrivalRemaining":0,"eatRemaining":0,"leaveRemaining":0,"timeWaited":2,"rating":0,"patienceFactor":0.9561814062064514,"style":1}],"jobs":{"coffee":{"menuId":"matcha","total":7,"remaining":5,"ready":false},"kitchen":null},"hand":null,"dirtyTables":[],"totals":{"startCash":0,"revenue":0,"tips":0,"ingredientCost":85,"expenses":0,"expensesPaid":0,"procurement":0,"served":0,"paid":0,"lost":0,"waste":0,"cleaned":0,"ratingTotal":0,"ratingCount":0,"debtPaid":0},"history":[{"day":1,"revenue":0,"tips":0,"sales":0,"ingredientCost":0,"expenses":1200,"operatingProfit":-1200,"cash":0,"startCash":100,"cashChange":-100,"debt":1100,"procurement":0,"purchaseBudget":100,"purchaseSpent":0,"served":0,"paid":0,"lost":1,"waste":0,"cleaned":0,"rating":0,"reputation":4.12,"inventory":{"beans":14,"milk":14,"matcha":8,"bread":16,"butter":12,"eggs":8,"greens":8,"cake":8},"pendingDelivery":{"beans":0,"milk":0,"matcha":0,"bread":0,"butter":0,"eggs":0,"greens":0,"cake":0}}],"purchaseBudget":0,"purchaseSpent":0,"pendingDelivery":{"beans":0,"milk":0,"matcha":0,"bread":0,"butter":0,"eggs":0,"greens":0,"cake":0},"lastDelivery":{"beans":0,"milk":0,"matcha":0,"bread":0,"butter":0,"eggs":0,"greens":0,"cake":0},"nextArrival":14,"nextCustomerId":3,"guestsSpawned":1,"lifetimeServed":0,"lifetimeRevenue":0,"seed":804324341}};
-
-test('authentic v1 active service, outstanding bills, and daily history migrate without new borrowing', () => {
-  const old = structuredClone(LEGACY_V1_ACTIVE);
-  const sim = new CafeSimulation(old);
-  assert.equal(sim.state.shop.sizeId, 'large');
-  assert.equal(sim.state.shop.legacy, true);
-  assert.equal(sim.state.loan.originalPrincipal, 0);
-  assert.equal(sim.state.loan.balance, 0);
-  assert.equal(sim.state.cash, old.state.cash);
-  assert.equal(sim.state.debt, 1100);
-  for (const field of ['day', 'phase', 'inventory', 'customers', 'jobs', 'elapsed']) assert.deepEqual(sim.state[field], old.state[field]);
-  for (const [key, value] of Object.entries(old.state.history[0])) assert.deepEqual(sim.state.history[0][key], value);
-  assert.deepEqual(sim.state.staff.hired, { hall: false, kitchen: false });
-  assert.equal(JSON.parse(sim.serialize()).version, SAVE_VERSION);
-  assertRoundTrip(sim);
-  sim.closeDay();
-  assert.equal(sim.state.debt, 1100 + DAILY_EXPENSE);
-  assert.equal(sim.state.loan.totalInterestAccrued, 0);
-  assertRoundTrip(sim);
-  const malformed = structuredClone(old); malformed.state.cash++;
-  assert.throws(() => new CafeSimulation(malformed), 'migration must validate old accounting first');
+  assert.equal(sim.state.date, '2027-02-04'); assert.ok(sim.getMonthlyReport('2027-01').paid > 0);
+  assert.equal(sim.getMonthlyReport('2027-01').days, 31); assert.equal(sim.state.lifetime.regularOrders, 2);
 });

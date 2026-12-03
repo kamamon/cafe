@@ -2,20 +2,28 @@ import * as THREE from 'three';
 import { SVGRenderer, SVGObject } from 'three/addons/renderers/SVGRenderer.js';
 import { MENU, SHOP_SIZES } from './simulation.js';
 
-/** Coordinates are metres. The player faces -Z at yaw zero. */
+/** Navigation uses display units; the walkable interior is a schematic, not a measured floor plan. */
 export const WORLD_LAYOUT = Object.freeze({
   bounds: { minX: -5.5, maxX: 5.5, minZ: -6.5, maxZ: 6.5 },
-  start: { x: 0, z: 4.7, yaw: 0, pitch: -0.04 },
+  start: { x: -0.65, z: 4.9, yaw: 0, pitch: -0.04 },
   tables: [
     { id: 1, x: 1, z: -3.6 }, { id: 2, x: 3.65, z: -3.6 },
     { id: 3, x: 1, z: 0.3 }, { id: 4, x: 3.65, z: 0.3 },
+    { id: 5, x: 1, z: 3.7 }, { id: 6, x: 3.65, z: 3.7 },
   ],
   stations: {
-    coffee: { x: -3, z: -2.1 }, kitchen: { x: -3, z: -4.4 },
-    register: { x: -3, z: 0.1 }, sink: { x: -3, z: 2.5 },
-    storage: { x: -4.3, z: 4.9 }, door: { x: 3.8, z: 6.15 },
+    coffee: { x: -2.62, z: -2.1 }, kitchen: { x: -2.62, z: -4.4 },
+    register: { x: -2.62, z: 0.3 }, sink: { x: -2.62, z: 2.5 },
+    storage: { x: -4.25, z: 5.35 }, door: { x: 3.8, z: 6.15 },
   },
 });
+
+// Two chairs on each long side leave both service aisles free.
+const seatOffsets = [
+  { x: -0.42, z: -0.84, rotation: 0 }, { x: -0.42, z: 0.84, rotation: Math.PI },
+  { x: 0.42, z: -0.84, rotation: 0 }, { x: 0.42, z: 0.84, rotation: Math.PI },
+];
+const partySize = customer => Math.max(1, Math.min(4, Math.floor(Number(customer?.quantity ?? customer?.partySize) || 1)));
 
 export function createCafeWorld({ canvas, onError } = {}) {
   let renderer;
@@ -79,6 +87,8 @@ export function createCafeWorld({ canvas, onError } = {}) {
   let viewportHeight = 844;
   let renderDirty = true;
   let lastVisualKey = '';
+  let lastEquipmentKey = '';
+  let lastMenuKey = '';
 
   const mat = (color, options = {}) => {
     const { roughness, metalness, emissive, emissiveIntensity, ...portableOptions } = options;
@@ -179,21 +189,22 @@ export function createCafeWorld({ canvas, onError } = {}) {
     return texture;
   }
   function sign(lines, w, h, x, y, z, options = {}) {
-    const texture = textureCanvas(768, Math.round(768 * h / w), (ctx, cw, ch) => {
+    const draw = (entries, ctx, cw, ch) => {
       ctx.fillStyle = options.bg || '#254c3e'; ctx.fillRect(0, 0, cw, ch);
       if (options.border !== false) {
         ctx.strokeStyle = options.fg || '#ead9b6'; ctx.lineWidth = 3;
         ctx.strokeRect(17, 17, cw - 34, ch - 34);
       }
-      const entries = Array.isArray(lines) ? lines : [lines];
-      entries.forEach((line, i) => {
+      const rows = Array.isArray(entries) ? entries : [entries];
+      rows.forEach((line, i) => {
         const entry = typeof line === 'string' ? { text: line } : line;
-        ctx.font = `${entry.weight || 500} ${entry.size || Math.round(ch / (entries.length + 2))}px ${entry.serif ? 'Georgia, serif' : 'sans-serif'}`;
+        ctx.font = `${entry.weight || 500} ${entry.size || Math.round(ch / (rows.length + 2))}px ${entry.serif ? 'Georgia, serif' : 'sans-serif'}`;
         ctx.fillStyle = entry.color || options.fg || '#f1e5cb';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(entry.text, cw / 2, entry.y === undefined ? ch * (i + 1) / (entries.length + 1) : ch * entry.y, cw - 50);
+        ctx.fillText(entry.text, cw / 2, entry.y === undefined ? ch * (i + 1) / (rows.length + 1) : ch * entry.y, cw - 50);
       });
-    });
+    };
+    const texture = textureCanvas(768, Math.round(768 * h / w), (ctx, cw, ch) => draw(lines, ctx, cw, ch));
     const material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide, toneMapped: false });
     materials.add(material);
     const panel = mesh(geo(`p${w},${h}`, () => new THREE.PlaneGeometry(w, h)), material, x, y, z, options.parent || scene);
@@ -205,6 +216,14 @@ export function createCafeWorld({ canvas, onError } = {}) {
       const object = new SVGObject(group); object.position.z = 0.004; panel.add(object);
       svgLabels.push({ panel, object, image, w, h });
     }
+    panel.userData.setLines = entries => {
+      const element = texture.image;
+      draw(entries, element.getContext('2d'), element.width, element.height);
+      texture.needsUpdate = true;
+      const label = svgLabels.find(item => item.panel === panel);
+      if (label) label.image.setAttribute('href', element.toDataURL());
+      renderDirty = true;
+    };
     return panel;
   }
   function shadow(x, z, sx, sz, parent = scene, y = 0.012) {
@@ -284,9 +303,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
   }
 
   // Main service counter, fluted timber frontage and green tiled splashback.
-  const counter = roundBox(1.75, 0.98, 9, 0.09, palette.forest, -3.57, 0.49, -0.95);
-  occluders.push(counter); solid(-3.57, -0.95, 1.83, 9.06);
-  roundBox(1.9, 0.12, 9.18, 0.05, palette.woodLight, -3.57, 1.04, -0.95);
+  const counter = roundBox(1.2, 0.98, 9, 0.09, palette.forest, -3.3, 0.49, -0.95);
+  occluders.push(counter); solid(-3.3, -0.95, 1.28, 9.06);
+  roundBox(1.38, 0.12, 9.18, 0.05, palette.woodLight, -3.3, 1.04, -0.95);
   const slatGeometry = geo('slat', () => new THREE.BoxGeometry(0.035, 0.79, 0.055));
   const slats = new THREE.InstancedMesh(slatGeometry, palette.woodEdge, 70);
   for (let i = 0; i < 70; i++) { matrix.makeTranslation(-2.675, 0.48, -5.32 + i * 0.125); slats.setMatrixAt(i, matrix); }
@@ -329,35 +348,47 @@ export function createCafeWorld({ canvas, onError } = {}) {
 
   // Espresso station is front-facing toward the aisle, with real cups and steam.
   const coffeeMachine = new THREE.Group(); coffeeMachine.position.set(-3.43, 1.1, -2.1); coffeeMachine.rotation.y = Math.PI / 2; scene.add(coffeeMachine);
-  roundBox(1.07, 0.62, 0.63, 0.08, palette.espresso, 0, 0.33, 0, coffeeMachine);
+  const coffeeShell = roundBox(1.07, 0.62, 0.63, 0.08, palette.espresso, 0, 0.33, 0, coffeeMachine);
   box(0.94, 0.2, 0.035, palette.silver, 0, 0.44, 0.34, coffeeMachine);
   box(0.91, 0.045, 0.27, palette.silver, 0, 0.065, 0.39, coffeeMachine);
+  const coffeeHeads = [];
   for (const x of [-0.25, 0.23]) {
-    cylinder(0.055, 0.055, 0.16, palette.silver, x, 0.27, 0.31, coffeeMachine);
-    box(0.19, 0.04, 0.045, palette.dark, x + 0.075, 0.19, 0.38, coffeeMachine);
-    sphere(0.024, palette.goldLight, x, 0.47, 0.369, coffeeMachine);
-    cup(x, 0.08, 0.43, coffeeMachine, palette.ceramic, 0.77);
+    const head = new THREE.Group(); head.position.x = x; coffeeMachine.add(head);
+    cylinder(0.055, 0.055, 0.16, palette.silver, 0, 0.27, 0.31, head);
+    box(0.19, 0.04, 0.045, palette.dark, 0.075, 0.19, 0.38, head);
+    sphere(0.024, palette.goldLight, 0, 0.47, 0.369, head);
+    cup(0, 0.08, 0.43, head, palette.ceramic, 0.77);
+    coffeeHeads.push(head);
   }
   for (let i = 0; i < 3; i++) cup(-0.28 + i * 0.27, 0.66, -0.07, coffeeMachine, palette.ceramic, 0.68);
   const grinder = new THREE.Group(); grinder.position.set(-3.35, 1.1, -3.0); scene.add(grinder);
   roundBox(0.32, 0.34, 0.36, 0.035, palette.dark, 0, 0.17, 0, grinder);
   cylinder(0.12, 0.08, 0.21, palette.coffee, 0, 0.44, 0, grinder);
   cylinder(0.14, 0.14, 0.025, palette.silver, 0, 0.56, 0, grinder);
+  const extraGrinder = new THREE.Group(); extraGrinder.position.set(-5.02, 1.02, -2.1); scene.add(extraGrinder);
+  roundBox(0.28, 0.51, 0.35, 0.035, palette.dark, 0, 0.26, 0, extraGrinder);
+  cylinder(0.12, 0.07, 0.24, palette.coffee, 0, 0.64, 0, extraGrinder);
+  cylinder(0.14, 0.14, 0.025, palette.silver, 0, 0.77, 0, extraGrinder);
+  extraGrinder.visible = false;
   const coffeeSign = sign('COFFEE', 0.63, 0.17, -2.59, 1.06, -2.1, { bg: '#254c3e', border: false }); coffeeSign.rotation.y = Math.PI / 2;
+  const coffeeRankSign = sign('中古・基本', 0.76, 0.17, -2.59, 0.76, -2.1, { border: false }); coffeeRankSign.rotation.y = Math.PI / 2;
   target('coffee', 'coffee', 'エスプレッソマシン', -2.62, 1.45, -2.1);
 
   // Toast / sandwich kitchen, a small glowing oven, and a display case.
   const oven = new THREE.Group(); oven.position.set(-3.45, 1.1, -4.4); oven.rotation.y = Math.PI / 2; scene.add(oven);
-  roundBox(0.82, 0.47, 0.6, 0.04, palette.cream, 0, 0.24, 0, oven);
+  const ovenShell = roundBox(0.82, 0.47, 0.6, 0.04, palette.cream, 0, 0.24, 0, oven);
   roundBox(0.6, 0.3, 0.02, 0.035, palette.dark, -0.065, 0.23, 0.317, oven);
   box(0.48, 0.02, 0.04, palette.brass, -0.065, 0.37, 0.35, oven);
   cylinder(0.038, 0.038, 0.025, palette.brass, 0.32, 0.3, 0.33, oven).rotation.x = Math.PI / 2;
   cylinder(0.038, 0.038, 0.025, palette.brass, 0.32, 0.14, 0.33, oven).rotation.x = Math.PI / 2;
   const ovenGlow = box(0.48, 0.14, 0.02, palette.goldLight, -0.065, 0.19, 0.335, oven); ovenGlow.visible = false;
+  const ovenShelves = new THREE.Group(); oven.add(ovenShelves);
+  for (const y of [0.15, 0.25, 0.34]) box(0.49, 0.015, 0.016, palette.silver, -0.065, y, 0.34, ovenShelves);
   const board = roundBox(0.63, 0.03, 0.44, 0.08, palette.walnut, -3.42, 1.13, -3.65); board.rotation.y = 0.12;
   for (let i = 0; i < 3; i++) sphere(0.1, palette.bread, -3.5 + 0.11 * i, 1.2, -3.65, scene, [1, 0.55, 0.7]);
   target('kitchen', 'kitchen', 'キッチン', -2.62, 1.33, -4.4);
   const kitchenSign = sign('KITCHEN', 0.63, 0.17, -2.59, 1.06, -4.4, { border: false }); kitchenSign.rotation.y = Math.PI / 2;
+  const kitchenRankSign = sign('中古・基本', 0.76, 0.17, -2.59, 0.76, -4.4, { border: false }); kitchenRankSign.rotation.y = Math.PI / 2;
 
   const display = new THREE.Group(); display.position.set(-3.35, 1.1, -0.85); scene.add(display);
   roundBox(1, 0.055, 0.72, 0.045, palette.walnut, 0, 0.025, 0, display);
@@ -370,7 +401,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
     sphere(0.058, palette.bread, xx - 0.025, 0.18, 0.008, display, [1.4, 0.6, 0.8]);
   }
 
-  // Checkout terminal, receipt roll, bell and tip jar.
+  // Checkout terminal, receipt roll, bell and a small countertop storage jar.
   const till = new THREE.Group(); till.position.set(-3.22, 1.1, 0.5); till.rotation.y = Math.PI / 2; scene.add(till);
   roundBox(0.58, 0.06, 0.44, 0.04, palette.dark, 0, 0.03, 0, till);
   box(0.06, 0.23, 0.05, palette.brass, 0, 0.17, -0.06, till);
@@ -383,12 +414,60 @@ export function createCafeWorld({ canvas, onError } = {}) {
   const registerSign = sign('CHECKOUT', 0.63, 0.17, -2.59, 1.06, 0.3, { border: false }); registerSign.rotation.y = Math.PI / 2;
 
   // Recessed sink and brass tap, with clean crockery at the drying area.
-  box(0.86, 0.04, 0.72, palette.silver, -3.45, 1.115, 2.5);
-  roundBox(0.7, 0.025, 0.56, 0.09, palette.dark, -3.45, 1.14, 2.5);
+  box(0.86, 0.04, 1.3, palette.silver, -3.45, 1.115, 2.5);
+  for (const z of [2.19, 2.81]) roundBox(0.7, 0.025, 0.53, 0.07, palette.dark, -3.45, 1.14, z);
   cylinder(0.025, 0.025, 0.36, palette.brass, -3.78, 1.32, 2.5);
   const tap = cylinder(0.025, 0.025, 0.26, palette.brass, -3.66, 1.49, 2.5); tap.rotation.z = Math.PI / 2;
   for (let i = 0; i < 4; i++) cylinder(0.19, 0.17, 0.026, palette.ceramic, -3.3, 1.13 + i * 0.025, 3.15);
   target('sink', 'sink', 'シンク・片付け', -2.62, 1.25, 2.5);
+  const dishwasher = new THREE.Group(); dishwasher.position.set(-2.605, 0, 2.5); dishwasher.rotation.y = Math.PI / 2; scene.add(dishwasher);
+  roundBox(0.72, 0.68, 0.045, 0.025, palette.silver, 0, 0.48, 0, dishwasher);
+  box(0.6, 0.07, 0.02, palette.dark, 0, 0.77, 0.027, dishwasher);
+  box(0.44, 0.035, 0.05, palette.dark, 0, 0.61, 0.045, dishwasher);
+  sphere(0.016, palette.goldLight, 0.22, 0.77, 0.045, dishwasher);
+  const washingRankSign = sign('手洗い', 0.85, 0.17, -2.59, 1.06, 2.5, { border: false }); washingRankSign.rotation.y = Math.PI / 2;
+
+  // Under-counter refrigeration replaces the timber facade only where fitted.
+  const coldUnits = [];
+  for (const z of [-0.9, 1.25]) {
+    const unit = new THREE.Group(); unit.position.set(-2.6, 0, z); unit.rotation.y = Math.PI / 2; scene.add(unit);
+    roundBox(1.08, 0.73, 0.045, 0.02, palette.silver, 0, 0.45, 0, unit);
+    for (const x of [-0.27, 0.27]) {
+      box(0.51, 0.63, 0.015, palette.ceramic, x, 0.45, 0.03, unit);
+      box(0.025, 0.25, 0.04, palette.dark, x + 0.18, 0.5, 0.052, unit);
+    }
+    box(0.2, 0.05, 0.02, palette.dark, -0.3, 0.79, 0.04, unit);
+    coldUnits.push(unit);
+  }
+  const coldRankSign = sign('冷蔵 243L', 0.85, 0.15, -2.57, 0.94, -0.9, { border: false }); coldRankSign.rotation.y = Math.PI / 2;
+
+  function syncEquipment() {
+    const equipment = state?.shop?.equipment || {};
+    const tier = category => ['basic', 'standard', 'premium'].includes(equipment[category]) ? equipment[category] : 'basic';
+    const ids = ['coffee', 'kitchen', 'refrigeration', 'washing'].map(tier);
+    const key = ids.join('|');
+    if (key === lastEquipmentKey) return;
+    lastEquipmentKey = key;
+    const [coffeeTier, kitchenTier, coldTier, washingTier] = ids;
+    const names = { basic: '中古・基本', standard: '新品標準', premium: '上位設備' };
+    coffeeMachine.scale.set(coffeeTier === 'premium' ? 1.12 : 0.8, coffeeTier === 'basic' ? 0.86 : 1, 1);
+    coffeeShell.material = coffeeTier === 'basic' ? palette.silver : coffeeTier === 'premium' ? palette.black : palette.espresso;
+    coffeeHeads[0].position.x = coffeeTier === 'premium' ? -0.25 : 0;
+    coffeeHeads[1].visible = coffeeTier === 'premium';
+    extraGrinder.visible = coffeeTier === 'premium';
+    grinder.scale.setScalar(coffeeTier === 'basic' ? 0.87 : 1);
+    coffeeRankSign.userData.setLines(`${names[coffeeTier]} · ${coffeeTier === 'premium' ? '2' : '1'}グループ`);
+    oven.scale.setScalar(kitchenTier === 'premium' ? 1.15 : kitchenTier === 'standard' ? 1.04 : 0.9);
+    ovenShell.material = kitchenTier === 'basic' ? palette.cream : palette.silver;
+    ovenShelves.visible = kitchenTier !== 'basic';
+    kitchenRankSign.userData.setLines(names[kitchenTier]);
+    coldUnits[0].scale.x = coldTier === 'basic' ? 0.85 : 1;
+    coldUnits[1].visible = coldTier === 'premium';
+    coldRankSign.userData.setLines(`${names[coldTier]} · 冷蔵${coldTier === 'premium' ? '2台' : '1台'}`);
+    dishwasher.visible = washingTier !== 'basic';
+    washingRankSign.userData.setLines(washingTier === 'basic' ? '二槽シンク · 手洗い' : `${names[washingTier]} · 食洗機`);
+    renderDirty = true;
+  }
 
   // Pantry shelving at the entrance end; physical inventory can be checked here.
   const pantry = new THREE.Group(); pantry.position.set(-4.25, 0, 4.95); scene.add(pantry);
@@ -429,6 +508,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
   // opens or expands. A smaller shop has a clearly separated, unused section.
   function chair(x, z, rotation, parent, tableId) {
     const group = new THREE.Group(); group.position.set(x, 0, z); group.rotation.y = rotation; parent.add(group);
+    group.name = `chair-${tableId}`;
     roundBox(0.55, 0.1, 0.55, 0.12, palette.terracotta, 0, 0.45, 0, group);
     roundBox(0.57, 0.43, 0.07, 0.12, palette.terracotta, 0, 0.74, -0.25, group).rotation.x = -0.08;
     for (const xx of [-0.2, 0.2]) for (const zz of [-0.2, 0.2]) cylinder(0.025, 0.035, 0.44, palette.walnut, xx, 0.22, zz, group, 8);
@@ -450,21 +530,25 @@ export function createCafeWorld({ canvas, onError } = {}) {
     const { id, x, z } = table;
     const furniture = new THREE.Group(); furniture.name = `dining-table-${id}`; scene.add(furniture);
     furniture.visible = activeTableIds.has(id);
-    cylinder(0.64, 0.64, 0.065, palette.woodLight, x, 0.79, z, furniture, 32);
-    cylinder(0.63, 0.6, 0.04, palette.woodEdge, x, 0.744, z, furniture, 32);
-    cylinder(0.045, 0.045, 0.67, palette.dark, x, 0.38, z, furniture);
-    cylinder(0.33, 0.36, 0.035, palette.dark, x, 0.035, z, furniture, 20);
-    shadow(x, z, 0.74, 0.74, furniture);
-    chair(x, z - 0.96, 0, furniture, id); chair(x, z + 0.96, Math.PI, furniture, id);
-    solid(x, z, 1.15, 1.15, id);
-    plant(x + 0.18, 0.825, z - 0.15, 0.34, furniture);
-    const number = sign(`${String(id).padStart(2, '0')}`, 0.13, 0.15, x - 0.23, 0.9, z - 0.18, { parent: furniture, bg: '#f3e8d2', fg: '#32533f', border: false }); number.rotation.x = -0.14;
-    const plate = cylinder(0.2, 0.16, 0.02, palette.ceramic, x - 0.13, 0.83, z + 0.13, furniture, 24); plate.visible = false;
+    roundBox(1.5, 0.065, 0.86, 0.09, palette.woodLight, x, 0.79, z, furniture);
+    roundBox(1.44, 0.04, 0.8, 0.06, palette.woodEdge, x, 0.744, z, furniture);
+    for (const xx of [-0.6, 0.6]) for (const zz of [-0.29, 0.29]) cylinder(0.035, 0.045, 0.72, palette.dark, x + xx, 0.38, z + zz, furniture, 8);
+    shadow(x, z, 0.86, 0.59, furniture);
+    for (const offset of seatOffsets) chair(x + offset.x, z + offset.z, offset.rotation, furniture, id);
+    solid(x, z, 1.5, 0.86, id);
+    plant(x, 0.825, z, 0.24, furniture);
+    const number = sign(`${String(id).padStart(2, '0')}`, 0.13, 0.15, x - 0.15, 0.9, z, { parent: furniture, bg: '#f3e8d2', fg: '#32533f', border: false }); number.rotation.x = -0.14;
+    const settings = seatOffsets.map(offset => {
+      const setting = new THREE.Group(); setting.position.set(x + offset.x, 0.83, z + Math.sign(offset.z) * 0.25); furniture.add(setting); setting.visible = false;
+      cylinder(0.15, 0.13, 0.02, palette.ceramic, 0, 0, 0, setting, 16);
+      cup(0.16, 0.005, -Math.sign(offset.z) * 0.08, setting, palette.ceramic, 0.56);
+      return setting;
+    });
     const crumbs = new THREE.Group(); crumbs.position.set(x, 0.85, z); furniture.add(crumbs); crumbs.visible = false;
     for (let i = 0; i < 5; i++) box(0.02 + i * 0.003, 0.012, 0.018, palette.crust, Math.sin(i * 4.4) * 0.2, 0, Math.cos(i * 2.7) * 0.18, crumbs);
     const marker = new THREE.Sprite(markerMaterials.waiting); marker.position.set(x, 1.73, z - 0.65); marker.scale.set(0.3, 0.3, 1); marker.visible = false; furniture.add(marker);
-    tableVisuals.set(id, { furniture, plate, crumbs, marker });
-    target(`table-${id}`, 'table', `テーブル ${id}`, x, 1.05, z, id);
+    tableVisuals.set(id, { furniture, settings, crumbs, marker, lastQuantity: 1 });
+    target(`table-${id}`, 'table', `テーブル ${id} · 4席`, x, 1.05, z, id);
   }
 
   // The entry and the central service aisle remain available in every size.
@@ -481,18 +565,19 @@ export function createCafeWorld({ canvas, onError } = {}) {
   }
   for (const sizeId of ['small', 'medium']) {
     const divider = new THREE.Group(); divider.name = `expansion-divider-${sizeId}`; scene.add(divider); divider.visible = false;
-    const rear = sizeId === 'small' ? -6.36 : -1.6;
-    dividerPanel(divider, 2.94, rear, 2.94, 2.12);
-    dividerPanel(divider, 2.94, 2.12, 5.38, 2.12);
-    if (sizeId === 'medium') dividerPanel(divider, 2.94, rear, 5.38, rear);
-    sign([{ text: 'ROOM TO GROW', size: 84, y: 0.33 }, { text: '増床で客席を追加', size: 56, y: 0.7 }], 1.28, 0.4, 4.04, 1.26, 2.17, { parent: divider, bg: '#f3e8d2', fg: '#32533f' });
+    dividerPanel(divider, 0.05, 2.25, 5.38, 2.25);
+    dividerPanel(divider, 0.05, 2.25, 0.05, 5.02);
+    dividerPanel(divider, 0.05, 5.02, 5.38, 5.02);
+    if (sizeId === 'small') dividerPanel(divider, 2.94, -6.36, 2.94, 2.25);
+    sign([{ text: 'ROOM TO GROW', size: 84, y: 0.33 }, { text: '増床で客席を追加', size: 56, y: 0.7 }], 1.28, 0.4, 2.7, 1.26, 5.07, { parent: divider, bg: '#f3e8d2', fg: '#32533f' });
     expansionDividers.set(sizeId, divider);
   }
 
   function inExpansionSection(x, z) {
     if (activeSizeId === 'large') return false;
-    const rear = activeSizeId === 'medium' ? -1.6 : -6.6;
-    return x > 2.68 && z < 2.38 && z > rear - 0.26;
+    const frontSection = x > -0.21 && z > 1.99 && z < 5.28;
+    const windowSection = activeSizeId === 'small' && x > 2.68 && z < 2.51;
+    return frontSection || windowSection;
   }
 
   function syncShopLayout() {
@@ -500,8 +585,13 @@ export function createCafeWorld({ canvas, onError } = {}) {
     if (sizeId === activeSizeId) return;
     activeSizeId = sizeId;
     activeTableIds = new Set(SHOP_SIZES[sizeId].tableIds);
+    scene.userData.shopSizeId = sizeId;
+    scene.userData.seats = activeTableIds.size * seatOffsets.length;
     for (const [id, visual] of tableVisuals) visual.furniture.visible = activeTableIds.has(id);
     for (const [id, divider] of expansionDividers) divider.visible = id === sizeId;
+    navigationGraph = null;
+    for (const model of customers.values()) model.routeKey = '';
+    for (const model of staffModels) model.routeKey = '';
     // Starting over or importing a smaller shop must not trap the player inside
     // its closed section or inside a table that has just become active.
     if (!canOccupy(player.x, player.z)) Object.assign(player, WORLD_LAYOUT.start);
@@ -512,10 +602,21 @@ export function createCafeWorld({ canvas, onError } = {}) {
   sign([{ text: 'KOMOREBI', serif: true, size: 140, y: 0.41 }, { text: 'a little coffee, a little happiness.', size: 28, y: 0.76 }], 3.1, 1.18, 0.2, 2.5, -6.42, { bg: '#e7e2d4', fg: '#244c3c', border: false });
   roundBox(1.55, 1.65, 0.08, 0.025, palette.walnut, -3.9, 2.55, -6.38);
   const menuNames = { coffee: 'Coffee', latte: 'Café latte', matcha: 'Matcha', toast: 'Toast', sandwich: 'Sandwich', cake: 'Today’s cake' };
-  sign([
+  const menuBoard = sign([
     { text: 'KOMOREBI MENU', serif: true, size: 66, y: 0.15 },
-    ...MENU.map((item, index) => ({ text: `${menuNames[item.id] || item.name}     ¥${item.price}`, size: 40, y: 0.33 + index * 0.11 })),
+    ...MENU.map((item, index) => ({ text: `${menuNames[item.id] || item.name}     ¥${item.basePrice ?? item.price}`, size: 40, y: 0.33 + index * 0.11 })),
   ], 1.4, 1.5, -3.9, 2.55, -6.325, { border: false });
+  function syncMenuBoard() {
+    const key = MENU.map(item => `${item.id}:${state?.menu?.[item.id]?.price}:${state?.menu?.[item.id]?.enabled}:${state?.menu?.[item.id]?.unlocked}`).join('|');
+    if (key === lastMenuKey) return;
+    lastMenuKey = key;
+    const available = MENU.filter(item => state?.menu?.[item.id]?.unlocked !== false && state?.menu?.[item.id]?.enabled !== false);
+    menuBoard.userData.setLines([
+      { text: 'KOMOREBI MENU', serif: true, size: 66, y: 0.15 },
+      ...available.map((item, index) => ({ text: `${menuNames[item.id] || item.name}     ¥${Math.round(state?.menu?.[item.id]?.price ?? item.basePrice ?? item.price ?? 0).toLocaleString('ja-JP')}`, size: 40, y: 0.33 + index * 0.11 })),
+      ...(available.length ? [] : [{ text: 'メニュー準備中', size: 52, y: 0.55 }]),
+    ]);
+  }
   for (const [x, z] of [[0.8, -3.6], [3.6, 0.3], [-2, -1.8]]) {
     cylinder(0.012, 0.012, 0.75, palette.dark, x, 3.45, z, scene, 8);
     cylinder(0.13, 0.34, 0.24, palette.terracotta, x, 2.96, z, scene, 24);
@@ -587,11 +688,84 @@ export function createCafeWorld({ canvas, onError } = {}) {
     return { root, body, head, armL, armR, legL, legR, phase: hash % 10, materials: [shirt, skin, hair, pants] };
   }
 
-  // Employees have aprons and role badges; they never carry a serving tray,
-  // because the player's job remains cooking and delivering each order.
-  function employee(role) {
-    const model = person(`staff-${role}`);
-    model.root.name = `employee-${role}`;
+  let navigationGraph = null;
+  function clearWalkSegment(from, to) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.z - from.z) / 0.12));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      if (!canOccupy(from.x + (to.x - from.x) * t, from.z + (to.z - from.z) * t)) return false;
+    }
+    return true;
+  }
+  function walkPath(from, to) {
+    if (clearWalkSegment(from, to)) return [{ ...to }];
+    if (navigationGraph?.sizeId !== activeSizeId) {
+      const nodes = [];
+      for (const x of [-4.32, -1.85, -0.45, 2.32, 4.98]) {
+        for (const z of [-5.7, -5.1, -1.65, 1.85, 4, 5.5]) if (canOccupy(x, z)) nodes.push({ x, z });
+      }
+      const edges = nodes.map(() => []);
+      for (let a = 0; a < nodes.length; a++) for (let b = a + 1; b < nodes.length; b++) {
+        if (!clearWalkSegment(nodes[a], nodes[b])) continue;
+        const cost = Math.hypot(nodes[a].x - nodes[b].x, nodes[a].z - nodes[b].z);
+        edges[a].push({ next: b, cost }); edges[b].push({ next: a, cost });
+      }
+      navigationGraph = { sizeId: activeSizeId, nodes, edges };
+    }
+    const nodes = [{ ...from }, { ...to }, ...navigationGraph.nodes];
+    const edges = [[], [], ...navigationGraph.edges.map(list => list.map(edge => ({ next: edge.next + 2, cost: edge.cost })))];
+    for (let endpoint = 0; endpoint < 2; endpoint++) for (let next = 2; next < nodes.length; next++) {
+      if (!clearWalkSegment(nodes[endpoint], nodes[next])) continue;
+      const cost = Math.hypot(nodes[endpoint].x - nodes[next].x, nodes[endpoint].z - nodes[next].z);
+      edges[endpoint].push({ next, cost }); edges[next].push({ next: endpoint, cost });
+    }
+    const distances = nodes.map(() => Infinity); distances[0] = 0;
+    const previous = nodes.map(() => -1); const visited = new Set();
+    for (let i = 0; i < nodes.length; i++) {
+      let current = -1;
+      for (let n = 0; n < nodes.length; n++) if (!visited.has(n) && (current < 0 || distances[n] < distances[current])) current = n;
+      if (current < 0 || !Number.isFinite(distances[current]) || current === 1) break;
+      visited.add(current);
+      for (const edge of edges[current]) {
+        const distance = distances[current] + edge.cost;
+        if (distance < distances[edge.next]) { distances[edge.next] = distance; previous[edge.next] = current; }
+      }
+    }
+    if (!Number.isFinite(distances[1])) return [];
+    const path = [];
+    for (let node = 1; node !== 0 && node >= 0; node = previous[node]) path.unshift(nodes[node]);
+    return path;
+  }
+  function setWalkingRoute(model, destination, seat = null) {
+    const origin = { x: model.root.position.x, z: model.root.position.z };
+    const points = [];
+    if (model.seated && model.seatGate) { points.push(model.seatGate); Object.assign(origin, model.seatGate); }
+    const goal = seat ? seat.gate : destination;
+    const path = walkPath(origin, goal);
+    model.route = [...points, ...path];
+    if (seat && path.length) model.route.push(destination);
+    model.seatGate = seat?.gate || null;
+    model.seatRotation = seat?.rotation || 0;
+    model.seated = false;
+  }
+  function advancePerson(model, dt, speed = 1.55) {
+    while (model.route?.length > 1 && Math.hypot(model.route[0].x - model.root.position.x, model.route[0].z - model.root.position.z) < 0.06) model.route.shift();
+    const waypoint = model.route?.[0];
+    if (!waypoint) return false;
+    const dx = waypoint.x - model.root.position.x; const dz = waypoint.z - model.root.position.z;
+    const distance = Math.hypot(dx, dz);
+    if (distance <= 0.035) return false;
+    const step = Math.min(distance, dt * speed);
+    model.root.position.x += dx / distance * step; model.root.position.z += dz / distance * step;
+    model.root.rotation.y = Math.atan2(dx, dz);
+    return dt > 0;
+  }
+
+  // Every hired person has an independent model, route and shift badge.
+  function employee(role, index) {
+    const model = person(`staff-${role}-${index}`);
+    model.root.name = `employee-${role}-${index + 1}`;
+    model.role = role; model.index = index;
     model.materials[0].color.set(role === 'hall' ? '#e4d7b8' : '#f0e9d8');
     model.materials[3].color.set('#314c42');
     roundBox(0.36, 0.49, 0.027, 0.025, palette.forest, 0, 0.97, 0.16, model.body);
@@ -601,72 +775,64 @@ export function createCafeWorld({ canvas, onError } = {}) {
       cylinder(0.18, 0.16, 0.1, palette.ceramic, 0, 1.71, -0.01, model.body, 12);
       sphere(0.17, palette.ceramic, 0, 1.77, -0.01, model.body, [1.1, 0.48, 0.95]);
     }
-    model.badge = sign([{ text: role === 'hall' ? 'ホール' : 'キッチン', size: 116 }], 0.7, 0.2, 0, 1.99, 0, { parent: model.root, bg: '#264d3f', fg: '#f3e8d2', border: false });
-    model.root.position.set(role === 'hall' ? -1.85 : -4.56, 0, role === 'hall' ? 2.7 : -3.7);
+    model.badge = sign(`${role === 'hall' ? 'ホール' : 'キッチン'} ${index + 1}`, 0.8, 0.2, 0, 1.99, 0, { parent: model.root, bg: '#264d3f', fg: '#f3e8d2', border: false });
+    model.home = role === 'hall' ? { x: -1.85 + index * 0.8, z: 4.15 } : { x: -4.32, z: index ? -4.9 : -3.25 };
+    model.root.position.set(model.home.x, 0, model.home.z);
     model.root.rotation.y = Math.PI / 2;
     model.root.visible = false;
     model.route = [];
     return model;
   }
-  const staffModels = { hall: employee('hall'), kitchen: employee('kitchen') };
-
-  function hallRoute(model, destination) {
-    if (Math.hypot(model.root.position.x - destination.x, model.root.position.z - destination.z) < 0.05) { model.route = [destination]; return; }
-    const points = [];
-    // Always use the same clear aisles as the guests, never cut through tables.
-    if (model.root.position.x > 1.8) {
-      points.push({ x: 2.25, z: model.root.position.z }, { x: 2.25, z: 2.7 });
-    } else {
-      points.push({ x: -0.12, z: model.root.position.z }, { x: -0.12, z: 2.7 });
-    }
-    if (destination.x > 1.8) points.push({ x: 2.25, z: 2.7 }, { x: 2.25, z: destination.z });
-    else points.push({ x: -0.12, z: destination.z });
-    points.push(destination);
-    model.route = points;
-  }
+  const staffModels = ['hall', 'kitchen'].flatMap(role => [employee(role, 0), employee(role, 1)]);
 
   function updateEmployees(dt) {
     const trading = ['open', 'closing'].includes(state?.phase);
     let animating = false;
-    for (const [role, model] of Object.entries(staffModels)) {
-      const hired = Boolean(state?.staff?.hired?.[role]);
-      if (model.root.visible !== hired) {
-        model.root.visible = hired; renderDirty = true;
-        if (hired && role === 'hall') { model.root.position.set(-1.85, 0, 2.7); model.routeKey = ''; }
+    for (const model of staffModels) {
+      const { role, index } = model;
+      const hired = index < Math.min(2, Number(state?.staff?.hired?.[role]) || 0);
+      const hours = Number(state?.staff?.shiftHours?.[role] ?? state?.staff?.hours?.[role]) || 4;
+      const onShift = trading && index < (Number(state?.staff?.shift?.[role]) || 0) && state.minute < 540 + hours * 60;
+      const visible = hired && (!trading || onShift);
+      if (model.root.visible !== visible) {
+        model.root.visible = visible; renderDirty = true;
+        if (visible) { model.root.position.set(model.home.x, 0, model.home.z); model.routeKey = ''; }
       }
-      if (!hired) { model.routeKey = ''; model.route = []; continue; }
-      const onShift = trading && Boolean(state?.staff?.shift?.[role]);
+      if (!visible) { model.routeKey = ''; model.route = []; continue; }
+      if (model.onShift !== onShift) {
+        model.onShift = onShift;
+        model.badge.userData.setLines(`${role === 'hall' ? 'ホール' : 'キッチン'} ${index + 1}${onShift ? '' : ' · 待機'}`);
+      }
       let moving = false;
       let working = false;
+      const actions = state?.staff?.lastActions?.[role] || (role === 'hall' && state?.staff?.lastAction ? [state.staff.lastAction] : []);
+      const action = onShift ? actions.filter(item => Number(item.staffIndex || 0) === index).reduce((latest, item) => !latest || item.at > latest.at ? item : latest, null) : null;
+      const recent = action && Number.isFinite(action.at) && state.elapsed - action.at < 12;
       if (role === 'hall') {
-        const action = onShift ? state?.staff?.lastAction : null;
-        const recent = action && Number.isFinite(action.at) && state.elapsed - action.at < 10;
-        const table = recent ? WORLD_LAYOUT.tables.find(t => t.id === action.tableId && activeTableIds.has(t.id)) : null;
+        const table = recent ? WORLD_LAYOUT.tables.find(t => t.id === Number(action.tableId) && activeTableIds.has(t.id)) : null;
         const destination = recent && action.kind === 'checkout'
-          ? { x: -2.04, z: -0.45 }
-          : table ? { x: table.x - 0.95, z: table.z + 0.05 } : { x: -1.85, z: 2.7 };
+          ? { x: -2.04, z: -0.45 + index * 0.6 }
+          : table ? { x: table.x - 1.08, z: table.z + (index ? 0.08 : -0.08) } : model.home;
         const routeKey = recent ? `${action.kind}:${action.tableId}:${action.at}` : 'home';
-        if (routeKey !== model.routeKey) { model.routeKey = routeKey; hallRoute(model, destination); }
-        while (model.route.length > 1 && Math.hypot(model.route[0].x - model.root.position.x, model.route[0].z - model.root.position.z) < 0.08) model.route.shift();
-        const waypoint = model.route[0] || destination;
-        const dx = waypoint.x - model.root.position.x; const dz = waypoint.z - model.root.position.z;
-        const distance = Math.hypot(dx, dz);
-        moving = distance > 0.04;
-        if (moving && dt > 0) {
-          const step = Math.min(distance, dt * 1.8);
-          model.root.position.x += dx / distance * step; model.root.position.z += dz / distance * step;
-          model.root.rotation.y = Math.atan2(dx, dz);
-        }
-        working = Boolean(recent && !moving && model.route.length <= 1);
+        if (routeKey !== model.routeKey) { model.routeKey = routeKey; setWalkingRoute(model, destination); }
+        moving = advancePerson(model, dt, 1.8);
+        working = Boolean(recent && !moving && Math.hypot(model.root.position.x - destination.x, model.root.position.z - destination.z) < 0.12);
         if (working) model.root.rotation.y = action.kind === 'checkout' ? -Math.PI / 2 : Math.PI / 2;
       } else {
-        working = onShift && Boolean(state?.jobs?.coffee || state?.jobs?.kitchen);
-        model.root.rotation.y = Math.PI / 2;
+        const stations = ['coffee', 'kitchen'].filter(station => state?.jobs?.[station] && !state.jobs[station].ready);
+        const assigned = onShift ? (stations[index] || (index === 0 ? stations[0] : null)) : null;
+        const station = assigned || (recent ? action.station : null);
+        const destination = station && WORLD_LAYOUT.stations[station] ? { x: -4.32, z: WORLD_LAYOUT.stations[station].z + (index === 1 && stations.length < 2 ? 0.62 : 0) } : model.home;
+        const routeKey = station ? `${station}:${destination.z}` : 'home';
+        if (routeKey !== model.routeKey) { model.routeKey = routeKey; setWalkingRoute(model, destination); }
+        moving = advancePerson(model, dt, 1.65);
+        working = Boolean(onShift && (assigned || recent) && !moving && Math.hypot(model.root.position.x - destination.x, model.root.position.z - destination.z) < 0.12);
+        if (!moving) model.root.rotation.y = Math.PI / 2;
       }
       const walk = moving ? Math.sin(elapsed * 8 + model.phase) * 0.3 : 0;
       model.legL.rotation.x = walk; model.legR.rotation.x = -walk;
-      model.armL.rotation.x = working ? -0.75 + Math.sin(elapsed * 5) * 0.13 : -walk;
-      model.armR.rotation.x = working ? -0.85 - Math.sin(elapsed * 5) * 0.2 : walk;
+      model.armL.rotation.x = working ? -1.35 + Math.sin(elapsed * 5) * 0.1 : -walk;
+      model.armR.rotation.x = working ? -1.35 - Math.sin(elapsed * 5) * 0.13 : walk;
       model.body.rotation.z = working ? Math.sin(elapsed * 3) * 0.015 : 0;
       model.badge.rotation.y = Math.atan2(camera.position.x - model.root.position.x, camera.position.z - model.root.position.z) - model.root.rotation.y;
       animating ||= dt > 0 && (moving || working);
@@ -710,6 +876,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
   triangleFood(0.13, palette.cream, 0.065, cakeFood);
   triangleFood(0.012, palette.bread, 0.195, cakeFood);
   sphere(0.03, palette.terracotta, -0.05, 0.223, -0.01, cakeFood, [0.8, 1.1, 0.8]);
+  const handQuantitySign = sign('1点', 0.18, 0.075, 0.2, 0.12, 0.18, { parent: carried, bg: '#264d3f', fg: '#f3e8d2', border: false });
   carried.traverse((object) => { if (object.isMesh) { object.castShadow = false; object.receiveShadow = false; } });
 
   function resize(width = canvas.clientWidth, height = canvas.clientHeight) {
@@ -783,7 +950,7 @@ export function createCafeWorld({ canvas, onError } = {}) {
       let label = item.label;
       if (item.type === 'table') {
         const customer = state?.customers?.find(c => Number(c.table) === item.tableId && c.status !== 'leaving');
-        if (customer) label = `${customer.name || 'お客さま'} · テーブル ${item.tableId}`;
+        if (customer) label = `${customer.name || 'お客さま'} · ${partySize(customer)}名 · テーブル ${item.tableId}`;
       }
       bestScore = score;
       best = { id: item.id, type: item.type, label, tableId: item.tableId, distance, screenX: (projected.x + 1) / 2, screenY: (1 - projected.y) / 2 };
@@ -802,49 +969,56 @@ export function createCafeWorld({ canvas, onError } = {}) {
     dt = Math.min(Math.max(Number(dt) || 0, 0), 0.25);
     elapsed += dt; state = nextState || state;
     syncShopLayout();
+    syncEquipment();
+    syncMenuBoard();
     const currentCustomers = state?.customers || [];
     const livingIds = new Set();
     let checkoutQueue = 0;
     for (const customer of currentCustomers) {
-      const id = String(customer.id); livingIds.add(id);
-      if (!customers.has(id)) customers.set(id, person(id));
-      const model = customers.get(id);
       const table = WORLD_LAYOUT.tables.find(t => t.id === Number(customer.table)) || WORLD_LAYOUT.tables[0];
-      const seated = ['waiting', 'ordered', 'eating'].includes(customer.status);
-      let tx = table.x; let tz = table.z - 0.94;
-      if (customer.status === 'paying') { tx = -1.65; tz = 0.3 + checkoutQueue++ * 0.55; }
-      if (customer.status === 'leaving') { tx = 3.5; tz = 6.6; }
-      const routeKey = customer.status === 'paying' ? `paying-${checkoutQueue}` : customer.status === 'leaving' ? 'leaving' : `table-${table.id}`;
-      if (model.routeKey !== routeKey) {
-        const wasAtTable = model.routeKey?.startsWith('table-');
-        const wasAtTill = model.routeKey?.startsWith('paying-');
-        model.routeKey = routeKey;
-        if (routeKey.startsWith('table-')) model.route = [{ x: 2.35, z: 3.1 }, { x: 2.35, z: tz }, { x: tx, z: tz }];
-        else if (customer.status === 'paying' && wasAtTable) model.route = [{ x: 2.35, z: model.root.position.z }, { x: 2.35, z: 2.7 }, { x: -1.4, z: 2.7 }, { x: tx, z: tz }];
-        else if (customer.status === 'leaving' && !wasAtTill) model.route = [{ x: 2.35, z: model.root.position.z }, { x: 2.35, z: 3.1 }, { x: tx, z: tz }];
-        else model.route = [{ x: tx, z: tz }];
+      if (!activeTableIds.has(table.id) && customer.status !== 'leaving') continue;
+      const queueIndex = customer.status === 'paying' ? checkoutQueue++ : 0;
+      for (let memberIndex = 0; memberIndex < partySize(customer); memberIndex++) {
+        const id = `${customer.id}:${memberIndex}`; livingIds.add(id);
+        if (!customers.has(id)) {
+          const model = person(id); model.root.name = `guest-${id}`;
+          model.root.position.x += (memberIndex % 2 ? 1 : -1) * 0.16;
+          model.root.position.z += Math.floor(memberIndex / 2) * 0.16;
+          customers.set(id, model);
+        }
+        const model = customers.get(id);
+        const seat = seatOffsets[memberIndex];
+        const isPayer = customer.status === 'paying' && memberIndex === 0;
+        const seated = ['waiting', 'ordered', 'eating'].includes(customer.status) || (customer.status === 'paying' && !isPayer);
+        const destination = { x: table.x + seat.x, z: table.z + seat.z };
+        const routeKey = isPayer ? `paying-${queueIndex}` : customer.status === 'leaving' ? 'leaving' : `table-${table.id}`;
+        if (model.routeKey !== routeKey) {
+          model.routeKey = routeKey;
+          if (isPayer) setWalkingRoute(model, { x: -1.65, z: 0.3 + queueIndex * 0.6 });
+          else if (customer.status === 'leaving') {
+            const exit = { x: 3.5 + (memberIndex % 2) * 0.22, z: 5.95 };
+            setWalkingRoute(model, exit);
+            if (model.route.length) model.route.push({ x: exit.x, z: 6.7 + memberIndex * 0.16 });
+          } else {
+            setWalkingRoute(model, destination, { rotation: seat.rotation, gate: { x: destination.x, z: table.z + Math.sign(seat.z) * 1.45 } });
+          }
+        }
+        const moving = advancePerson(model, dt, 1.5 + memberIndex * 0.025);
+        const atSeat = Math.hypot(model.root.position.x - destination.x, model.root.position.z - destination.z) < 0.09;
+        const actuallySeated = seated && model.route.length === 1 && atSeat;
+        model.seated = actuallySeated;
+        model.body.position.y = actuallySeated ? -0.37 : 0;
+        if (actuallySeated) model.root.rotation.y = seat.rotation;
+        else if (isPayer && !moving) model.root.rotation.y = -Math.PI / 2;
+        const walk = !actuallySeated && moving ? Math.sin(elapsed * 7.5 + model.phase) * 0.32 : 0;
+        for (const [index, leg] of [model.legL, model.legR].entries()) {
+          leg.rotation.x = actuallySeated ? -Math.PI / 2 : walk * (index ? -1 : 1);
+          leg.userData.shin.rotation.x = actuallySeated ? Math.PI / 2 : 0;
+        }
+        model.armL.rotation.x = actuallySeated ? -1.45 : -walk;
+        model.armR.rotation.x = actuallySeated ? (customer.status === 'eating' ? -1.45 + Math.sin(elapsed * 1.5 + memberIndex) * 0.22 : -1.45) : walk;
+        model.body.rotation.z = Math.sin(elapsed * 1.4 + model.phase) * 0.008;
       }
-      while (model.route.length > 1 && Math.hypot(model.route[0].x - model.root.position.x, model.route[0].z - model.root.position.z) < 0.08) model.route.shift();
-      const waypoint = model.route[0] || { x: tx, z: tz };
-      const dx = waypoint.x - model.root.position.x; const dz = waypoint.z - model.root.position.z;
-      const distance = Math.hypot(dx, dz);
-      const step = Math.min(distance, dt * 1.55);
-      if (distance > 0.04) {
-        model.root.position.x += dx / distance * step; model.root.position.z += dz / distance * step;
-        model.root.rotation.y = Math.atan2(dx, dz);
-      }
-      const actuallySeated = seated && model.route.length === 1 && distance < 0.12;
-      model.body.position.y = actuallySeated ? -0.37 : 0;
-      if (actuallySeated) model.root.rotation.y = 0;
-      else if (customer.status === 'paying' && distance < 0.12) model.root.rotation.y = -Math.PI / 2;
-      const walk = !actuallySeated && distance > 0.05 ? Math.sin(elapsed * 7.5 + model.phase) * 0.32 : 0;
-      for (const [index, leg] of [model.legL, model.legR].entries()) {
-        leg.rotation.x = actuallySeated ? -Math.PI / 2 : walk * (index ? -1 : 1);
-        leg.userData.shin.rotation.x = actuallySeated ? Math.PI / 2 : 0;
-      }
-      model.armL.rotation.x = actuallySeated ? -0.65 : -walk;
-      model.armR.rotation.x = actuallySeated ? (customer.status === 'eating' ? -0.9 + Math.sin(elapsed * 1.5) * 0.45 : -0.65) : walk;
-      model.body.rotation.z = Math.sin(elapsed * 1.4 + model.phase) * 0.008;
     }
     for (const [id, model] of customers) {
       if (livingIds.has(id)) continue;
@@ -857,7 +1031,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
       if (!activeTableIds.has(id)) continue;
       const customer = currentCustomers.find(c => Number(c.table) === id && c.status !== 'leaving');
       const dirty = (state?.dirtyTables || []).some(t => Number(typeof t === 'object' ? t.id : t) === id);
-      visuals.plate.visible = dirty || customer?.status === 'eating' || customer?.status === 'paying';
+      if (customer) visuals.lastQuantity = partySize(customer);
+      const showDishes = dirty || customer?.status === 'eating' || customer?.status === 'paying';
+      visuals.settings.forEach((setting, index) => { setting.visible = Boolean(showDishes && index < visuals.lastQuantity); });
       visuals.crumbs.visible = dirty;
       const status = customer?.status || (dirty ? 'dirty' : null);
       visuals.marker.visible = Boolean(status && status !== 'leaving');
@@ -873,8 +1049,10 @@ export function createCafeWorld({ canvas, onError } = {}) {
     }
     ovenGlow.visible = Boolean(state?.jobs?.kitchen && !state.jobs.kitchen.ready);
     const menuId = state?.hand?.menuId || '';
-    if (lastHand !== menuId) {
-      lastHand = menuId; carried.visible = Boolean(menuId);
+    const handKey = `${menuId}:${state?.hand?.quantity || 1}`;
+    if (lastHand !== handKey) {
+      lastHand = handKey; carried.visible = Boolean(menuId);
+      handQuantitySign.userData.setLines(`${Math.max(1, Math.floor(Number(state?.hand?.quantity) || 1))}点`);
       const drink = ['coffee', 'latte', 'matcha'].some(word => String(menuId).includes(word));
       heldCup.visible = drink; heldFood.visible = !drink;
       heldCup.userData.liquid.material = menuId === 'matcha' ? palette.matcha : menuId === 'latte' ? palette.latte : palette.coffee;
@@ -885,11 +1063,11 @@ export function createCafeWorld({ canvas, onError } = {}) {
     walkAmount *= 0.94;
     syncCamera();
     if (rendererType === 'svg') {
-      const visualKey = `${state?.phase}|${activeSizeId}|${Boolean(state?.staff?.hired?.hall)}:${Boolean(state?.staff?.hired?.kitchen)}|${Boolean(state?.staff?.shift?.hall)}:${Boolean(state?.staff?.shift?.kitchen)}|${state?.staff?.lastAction?.at}|${menuId}|${currentCustomers.map(c => `${c.id}:${c.status}:${c.table}`).join(',')}|${(state?.dirtyTables || []).join(',')}|${Boolean(state?.jobs?.kitchen)}:${state?.jobs?.kitchen?.ready}`;
+      const visualKey = `${state?.phase}|${activeSizeId}|${lastEquipmentKey}|${state?.staff?.hired?.hall}:${state?.staff?.hired?.kitchen}|${state?.staff?.shift?.hall}:${state?.staff?.shift?.kitchen}|${state?.staff?.lastAction?.at}|${handKey}|${currentCustomers.map(c => `${c.id}:${c.status}:${c.table}:${partySize(c)}`).join(',')}|${(state?.dirtyTables || []).join(',')}|${Boolean(state?.jobs?.kitchen)}:${state?.jobs?.kitchen?.ready}`;
       if (visualKey !== lastVisualKey) { renderDirty = true; lastVisualKey = visualKey; }
       if (!renderDirty && !staffAnimating && (dt === 0 || currentCustomers.length === 0)) return;
       const now = performance.now();
-      if (now - lastSvgFrame < 50) return;
+      if (now - lastSvgFrame < (livingIds.size > 8 ? 90 : 60)) return;
       lastSvgFrame = now;
       renderDirty = false;
       scene.updateMatrixWorld();

@@ -1,744 +1,903 @@
-/**
- * KOMOREBI cafe's deterministic, browser-independent simulation.
- * All amounts are yen; stock units are the portions printed in INGREDIENTS.
- * Purchases affect cash on ordering. Used stock affects operating profit when
- * cooking starts. These two accounts intentionally remain separate.
+/** Deterministic v3 café operations and yen-based, tax-inclusive management accounts.
+ * Customer demand coefficients are scenarios, not measured population averages.
+ * Inventory purchases, consumed stock, accrued expenses and cash payments are separate.
  */
+import {
+  INGREDIENTS, MENU, SHOP_SIZES, STAFF_ROLES, LOCATIONS, PROPERTY_TYPES,
+  EQUIPMENT_CATALOG, DEFAULT_OPENING_PLAN, DEFAULT_OWNER_DRAW, INITIAL_STOCK,
+  SAVE_VERSION, OPEN_MINUTE, CLOSE_MINUTE, MINUTES_PER_SECOND, LOAN_INTEREST_RATE,
+  INITIAL_OPERATING_MODEL, calculateMenuEconomics, calculateDemand, quoteOpening,
+} from './economy-data.js';
+export * from './economy-data.js';
 
-export const INGREDIENTS = Object.freeze({
-  beans: { name: 'コーヒー豆', unit: '杯分', cost: 45, pack: 10 },
-  milk: { name: 'ミルク', unit: '杯分', cost: 35, pack: 10 },
-  matcha: { name: '抹茶', unit: '杯分', cost: 50, pack: 8 },
-  bread: { name: '食パン', unit: '枚', cost: 35, pack: 12 },
-  butter: { name: 'バター', unit: '食分', cost: 20, pack: 10 },
-  eggs: { name: 'たまご', unit: '個', cost: 30, pack: 10 },
-  greens: { name: 'リーフ', unit: '食分', cost: 35, pack: 8 },
-  cake: { name: 'チーズケーキ', unit: '切', cost: 120, pack: 6 },
-});
-
-export const MENU = Object.freeze([
-  { id: 'coffee', name: 'ハンドドリップ', price: 480, station: 'coffee', duration: 6, recipe: { beans: 1 }, description: '香りを楽しむ、こもれびの定番。', color: '#8c5839', icon: 'coffee' },
-  { id: 'latte', name: 'カフェラテ', price: 580, station: 'coffee', duration: 8, recipe: { beans: 1, milk: 1 }, description: 'ふわりとミルクを重ねて。', color: '#d8b88b', icon: 'cup' },
-  { id: 'matcha', name: '抹茶ラテ', price: 620, station: 'coffee', duration: 7, recipe: { matcha: 1, milk: 1 }, description: 'ほろ苦い抹茶とやさしい甘さ。', color: '#82a26f', icon: 'leaf' },
-  { id: 'toast', name: 'バタートースト', price: 480, station: 'kitchen', duration: 7, recipe: { bread: 1, butter: 1 }, description: '焼きたて、外はさくっと。', color: '#d7a15e', icon: 'toast' },
-  { id: 'sandwich', name: 'たまごサンド', price: 720, station: 'kitchen', duration: 10, recipe: { bread: 2, eggs: 1, greens: 1 }, description: 'たまごとリーフの軽いランチ。', color: '#e2bc55', icon: 'sandwich' },
-  { id: 'cake', name: 'チーズケーキ', price: 560, station: 'kitchen', duration: 4, recipe: { cake: 1 }, description: 'しっとり濃厚な一切れ。', color: '#e6c887', icon: 'cake' },
-]);
-
-export const OPEN_MINUTE = 9 * 60;
-export const CLOSE_MINUTE = 18 * 60;
-export const MINUTES_PER_SECOND = 1.2;
-export const DAILY_EXPENSE = 1200;
-export const SAVE_VERSION = 2;
-export const LOAN_INTEREST_RATE = 0.001;
-export const SHOP_SIZES = Object.freeze({
-  small: Object.freeze({ id: 'small', name: '小さなお店', tableIds: Object.freeze([1, 3]), equipmentCost: 36000, fitoutCost: 12000, dailyExpense: 700, dailyPrincipal: 1000, maxStaff: 1 }),
-  medium: Object.freeze({ id: 'medium', name: '街角のお店', tableIds: Object.freeze([1, 2, 3]), equipmentCost: 54000, fitoutCost: 24000, dailyExpense: 1000, dailyPrincipal: 1800, maxStaff: 2 }),
-  large: Object.freeze({ id: 'large', name: '広々としたお店', tableIds: Object.freeze([1, 2, 3, 4]), equipmentCost: 72000, fitoutCost: 42000, dailyExpense: 1200, dailyPrincipal: 2600, maxStaff: 2 }),
-});
-export const STAFF_ROLES = Object.freeze({
-  hall: Object.freeze({ name: 'ホール', hiringFee: 2000, dailyWage: 800, description: '12秒ごとに注文・会計・片づけを1件お手伝い。' }),
-  kitchen: Object.freeze({ name: 'キッチン', hiringFee: 2500, dailyWage: 1000, description: 'ドリンクとフードの調理時間を25%短縮。' }),
-});
-const hasSize = (id) => typeof id === 'string' && Object.hasOwn(SHOP_SIZES, id);
-const hasRole = (id) => typeof id === 'string' && Object.hasOwn(STAFF_ROLES, id);
-
-/** Fictional game finance, quoted before any new save is created. */
-export function quoteOpening(sizeId = 'small') {
-  if (!hasSize(sizeId)) throw new Error('店舗の規模を選んでください。');
-  const plan = SHOP_SIZES[sizeId];
-  const totalCost = plan.equipmentCost + plan.fitoutCost;
-  return { sizeId, equipmentCost: plan.equipmentCost, fitoutCost: plan.fitoutCost, totalCost,
-    ownCapital: 30000, investment: 12000, workingCash: 18000, loanPrincipal: totalCost - 12000,
-    dailyPrincipal: plan.dailyPrincipal, dailyExpense: plan.dailyExpense, interestRate: LOAN_INTEREST_RATE };
-}
-
-const MENUS = new Map(MENU.map((item) => [item.id, item]));
+const MENUS = new Map(MENU.map(m => [m.id, m]));
 const NAMES = ['アオイ', 'ハル', 'ミナ', 'ソウタ', 'ナギ', 'ユイ', 'レイ', 'ヒナ', 'コウ', 'サキ', 'リツ', 'カエデ'];
-const PHASES = new Set(['prep', 'open', 'closing', 'closed']);
-const CUSTOMER_STATES = new Set(['arriving', 'waiting', 'ordered', 'eating', 'paying', 'leaving']);
-const LEGACY_TOTAL_KEYS = ['startCash', 'revenue', 'tips', 'ingredientCost', 'expenses', 'expensesPaid', 'procurement', 'served', 'paid', 'lost', 'waste', 'cleaned', 'ratingTotal', 'ratingCount', 'debtPaid'];
-const FINANCE_TOTAL_KEYS = ['startDebt', 'startLoanBalance', 'startLoanInterestDue', 'startLoanPrincipalArrears', 'rent', 'wages', 'hiringFees', 'capitalSpending', 'loanPrincipalPaid', 'loanInterestPaid', 'interestAccrued', 'loanPrincipalDue', 'loanArrearsPaid'];
-const TOTAL_KEYS = [...LEGACY_TOTAL_KEYS, ...FINANCE_TOTAL_KEYS];
-const clone = (value) => JSON.parse(JSON.stringify(value));
-const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
-const zeroStock = () => Object.fromEntries(Object.keys(INGREDIENTS).map((id) => [id, 0]));
+const START_DATE = INITIAL_OPERATING_MODEL.date;
+const DAY_MS = 86400000;
+const CATEGORIES = ['coffee', 'kitchen', 'refrigeration', 'washing'];
+const ROLES = ['hall', 'kitchen'];
+const EXPENSE_KEYS = ['rent', 'utilities', 'other', 'wages', 'hiringFees', 'advertising', 'shipping', 'research'];
+const COUNTERS = ['revenue', 'tips', 'ingredientCost', 'practiceCost', 'wasteCost', 'expenses', 'expensesPaid', 'procurement', 'stockReceived', 'prepaidRentUsed', 'served', 'paid', 'lost', 'waste', 'cleaned', 'ratingTotal', 'ratingCount', 'debtPaid', 'rent', 'utilities', 'other', 'wages', 'hiringFees', 'advertising', 'shipping', 'research', 'capitalSpending', 'depositAdded', 'loanPrincipalPaid', 'loanInterestPaid', 'interestAccrued', 'loanPrincipalDue', 'loanArrearsPaid', 'ownerDraw', 'ownerDrawShortfall', 'arrivals', 'admitted', 'groups', 'servedGroups', 'paidGroups', 'lostFull', 'lostPrice', 'lostStock', 'lostWait', 'regularOrders', 'emergencyOrders', 'openDays', 'days'];
+const clone = value => JSON.parse(JSON.stringify(value));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const has = (o, k) => typeof k === 'string' && Object.hasOwn(o, k);
+const validNumber = (v, min = 0, max = 1e12) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
+const validInteger = (v, min = 0, max = 1e12) => validNumber(v, min, max) && Number.isSafeInteger(v);
+const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const zeroStock = () => Object.fromEntries(Object.keys(INGREDIENTS).map(id => [id, 0]));
+const counters = () => Object.fromEntries(COUNTERS.map(k => [k, 0]));
 const result = (ok, message, data = {}) => ({ ok, message, ...data });
-const validNumber = (value, min = 0, max = 1e12) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max;
-const validInteger = (value, min = 0, max = 1e12) => validNumber(value, min, max) && Number.isSafeInteger(value);
-const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const validStock = (stock) => isRecord(stock)
-  && Object.keys(stock).length === Object.keys(INGREDIENTS).length
-  && Object.keys(INGREDIENTS).every((id) => validInteger(stock[id], 0, 1e8));
+const yen = n => Math.round(n).toLocaleString('ja-JP');
+const dateValue = str => Date.parse(`${str}T00:00:00Z`);
+const addDays = (str, n) => new Date(dateValue(str) + n * DAY_MS).toISOString().slice(0, 10);
+const monthKey = date => date.slice(0, 7);
+const dayOfMonth = date => Number(date.slice(8));
+const daysInMonth = date => new Date(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)), 0)).getUTCDate();
+const isMonthEnd = date => dayOfMonth(date) === daysInMonth(date);
+const monthEnd = date => `${monthKey(date)}-${String(daysInMonth(date)).padStart(2, '0')}`;
+const dailyAccrual = (amount, date) => Math.floor(amount * dayOfMonth(date) / daysInMonth(date)) - Math.floor(amount * (dayOfMonth(date) - 1) / daysInMonth(date));
+const stockValue = lots => lots.reduce((sum, lot) => sum + lot.quantity * lot.unitCost, 0);
+const validDate = str => typeof str === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(str) && Number.isFinite(dateValue(str)) && new Date(dateValue(str)).toISOString().slice(0, 10) === str;
 
-function newTotals(cash, debt = 0, loan = null) {
-  return { startCash: cash, revenue: 0, tips: 0, ingredientCost: 0, expenses: 0, expensesPaid: 0, procurement: 0, served: 0, paid: 0, lost: 0, waste: 0, cleaned: 0, ratingTotal: 0, ratingCount: 0, debtPaid: 0,
-    startDebt: debt, startLoanBalance: loan?.balance || 0, startLoanInterestDue: loan?.interestDue || 0, startLoanPrincipalArrears: loan?.principalArrears || 0,
-    rent: 0, wages: 0, hiringFees: 0, capitalSpending: 0, loanPrincipalPaid: 0, loanInterestPaid: 0, interestAccrued: 0, loanPrincipalDue: 0, loanArrearsPaid: 0 };
+function dayTotals(s) {
+  return { ...counters(), startCash: s.cash, startDebt: s.debt, startLoanBalance: s.loan.balance,
+    startLoanInterestDue: s.loan.interestDue, startLoanPrincipalArrears: s.loan.principalArrears };
 }
-
-function emptyStaff() { return { hired: { hall: false, kitchen: false }, shift: { hall: false, kitchen: false }, timer: 0, lastAction: null }; }
-function newLoan(principal, dailyPrincipal) {
-  return { originalPrincipal: principal, balance: principal, dailyPrincipal, interestDue: 0, principalArrears: 0, totalPrincipalPaid: 0, totalInterestPaid: 0, totalInterestAccrued: 0 };
-}
-
-function initialState(sizeId = 'small') {
-  const quote = quoteOpening(sizeId);
-  const loan = newLoan(quote.loanPrincipal, quote.dailyPrincipal);
-  return {
-    day: 1, phase: 'prep', minute: OPEN_MINUTE, elapsed: 0, cash: quote.workingCash, debt: 0,
-    shop: { sizeId, openingSizeId: sizeId, shiftSizeId: null, legacy: false, totalExpansionCost: 0 },
-    loan, staff: emptyStaff(), reputation: 4.2,
-    inventory: { beans: 14, milk: 14, matcha: 8, bread: 16, butter: 12, eggs: 8, greens: 8, cake: 8 },
-    customers: [], jobs: { coffee: null, kitchen: null }, hand: null, dirtyTables: [],
-    totals: newTotals(quote.workingCash, 0, loan), history: [], purchaseBudget: 5000, purchaseSpent: 0,
-    pendingDelivery: zeroStock(), lastDelivery: zeroStock(), nextArrival: 28, nextCustomerId: 1,
-    guestsSpawned: 0, lifetimeServed: 0, lifetimeRevenue: 0, seed: 246813579,
+function initialState(input) {
+  const q = quoteOpening(input);
+  const s = {
+    day: 1, date: START_DATE, phase: 'prep', minute: OPEN_MINUTE, elapsed: 0,
+    cash: q.workingCash, debt: 0, openingPlan: clone(q.plan), openingCash: q.workingCash,
+    shop: { sizeId: q.plan.sizeId, openingSizeId: q.plan.sizeId, shiftSizeId: null,
+      locationId: q.plan.locationId, propertyType: q.plan.propertyType, equipment: clone(q.plan.equipment), totalExpansionCost: 0, totalUpgradeCost: 0 },
+    assets: { equipment: q.equipmentCost, fitout: q.fitoutCost, furniture: q.furnitureCost,
+      deposit: q.deposit, prepaidRent: q.prepaidRent, prepaidProcurement: 0 },
+    payables: Object.fromEntries(EXPENSE_KEYS.map(k => [k, 0])),
+    loan: { originalPrincipal: q.loanPrincipal, balance: q.loanPrincipal, annualRate: q.annualRate,
+      months: q.loanMonths, monthlyPayment: q.monthlyPayment, scheduledMonths: 0,
+      interestDue: 0, principalArrears: 0, interestCarry: 0,
+      totalPrincipalPaid: 0, totalInterestPaid: 0, totalInterestAccrued: 0, lastPaymentDate: null },
+    staff: { hired: { hall: 0, kitchen: 0 }, shift: { hall: 0, kitchen: 0 },
+      hours: { hall: 4, kitchen: 4 }, shiftHours: { hall: 4, kitchen: 4 }, timer: 0,
+      timers: { hall: 0, kitchen: 0 }, lastAction: null, lastActions: { hall: [], kitchen: [] } },
+    ownerDraw: DEFAULT_OWNER_DRAW, reputation: INITIAL_OPERATING_MODEL.reputation,
+    menu: Object.fromEntries(MENU.map(m => [m.id, { price: m.basePrice, enabled: m.initiallyUnlocked,
+      unlocked: m.initiallyUnlocked, development: m.initiallyUnlocked ? 100 : 0, recipeLevel: m.initiallyUnlocked ? INITIAL_OPERATING_MODEL.recipeLevel : 25, salesCount: 0 }])),
+    skills: { coffee: INITIAL_OPERATING_MODEL.skill, kitchen: INITIAL_OPERATING_MODEL.skill, service: INITIAL_OPERATING_MODEL.skill }, afterHoursMinutes: 120,
+    marketing: { awareness: INITIAL_OPERATING_MODEL.awareness, followers: 35, dailyBudget: 0, monthSpent: 0, posts: 0,
+      lastPostDay: 0, postsToday: 0, reach: 0, inquiries: 0, attributedVisits: 0, todayBoost: 0 },
+    weather: { id: 'clear', name: '晴れ', factor: 1 },
+    inventory: zeroStock(), stockLots: [], deliveries: [], nextLotId: 1, nextDeliveryId: 1,
+    regularOrderMonths: [], purchaseBudget: 200000, purchaseSpent: 0,
+    pendingDelivery: zeroStock(), lastDelivery: zeroStock(),
+    customers: [], jobs: { coffee: null, kitchen: null }, hand: null, dirtyTables: [], cleaningReadyAt: 0,
+    arrivalSchedule: [], nextArrival: 0, nextCustomerId: 1, guestsSpawned: 0,
+    groupsSpawned: 0, lifetimeServed: 0, lifetimeRevenue: 0, seed: 246813579,
+    lifetime: counters(), months: {}, history: [], totals: null, restToday: false,
   };
-}
-
-function migrateLegacyState(s) {
-  validateState(s, true);
-  s.shop = { sizeId: 'large', openingSizeId: 'large', shiftSizeId: s.phase === 'prep' ? null : 'large', legacy: true, totalExpansionCost: 0 };
-  s.loan = newLoan(0, 0);
-  s.staff = emptyStaff();
-  const oldTotals = s.totals;
-  s.totals = { ...newTotals(s.cash, 0, s.loan), ...oldTotals,
-    startDebt: s.debt - oldTotals.expenses + oldTotals.expensesPaid + oldTotals.debtPaid, rent: oldTotals.expenses };
-  s.history = s.history.map((h) => ({ ...h, rent: h.expenses, wages: 0, hiringFees: 0, capitalSpending: 0,
-    loanPrincipalPaid: 0, loanInterestPaid: 0, interestAccrued: 0, loanPaid: 0, netProfit: h.operatingProfit,
-    loanBalance: 0, loanInterestDue: 0, loanPrincipalArrears: 0, sizeId: 'large' }));
+  for (const [id, quantity] of Object.entries(q.openingStock || INITIAL_STOCK)) {
+    if (!quantity) continue;
+    s.stockLots.push({ id: s.nextLotId++, ingredientId: id, quantity, unitCost: INGREDIENTS[id].cost,
+      receivedDate: START_DATE, expiresDate: addDays(START_DATE, INGREDIENTS[id].shelfLifeDays), source: 'opening' });
+    s.inventory[id] += quantity;
+  }
+  s.totals = dayTotals(s);
+  s.months[monthKey(START_DATE)] = { ...counters(), month: monthKey(START_DATE), startCash: s.cash, closingCash: s.cash, settled: false };
   return s;
 }
 
-/** A save must be internally usable; do not silently mint stock/cash to repair it. */
-function validateState(s, legacy = false) {
-  const fail = () => { throw new Error('セーブデータの形式が正しくありません。'); };
-  if (!isRecord(s) || !PHASES.has(s.phase)) fail();
-  if (!validInteger(s.day, 1, 100000) || !validInteger(s.cash) || !validInteger(s.debt)) fail();
-  if (!validNumber(s.minute, OPEN_MINUTE, CLOSE_MINUTE) || !validNumber(s.elapsed, 0, 1e8) || !validNumber(s.reputation, 0, 5)) fail();
-  if (!validInteger(s.purchaseBudget) || !validInteger(s.purchaseSpent) || s.purchaseSpent > s.purchaseBudget) fail();
-  if (!validInteger(s.nextCustomerId, 1) || !validInteger(s.guestsSpawned) || !validInteger(s.lifetimeServed) || !validInteger(s.lifetimeRevenue)) fail();
-  if (!validInteger(s.seed, 0, 0xffffffff) || !validNumber(s.nextArrival, 0, 1000)) fail();
-  for (const stock of [s.inventory, s.pendingDelivery, s.lastDelivery]) if (!validStock(stock)) fail();
-  if (!isRecord(s.totals)) fail();
-  for (const key of legacy ? LEGACY_TOTAL_KEYS : TOTAL_KEYS) {
-    if (key === 'ratingTotal' ? !validNumber(s.totals[key]) : !validInteger(s.totals[key])) fail();
+/** A v3 save is a complete accounting state. No old save is silently re-financed. */
+function validateState(s) {
+  const fail = () => { throw new Error('セーブデータの形式または会計の整合性が正しくありません。'); };
+  if (!isRecord(s) || !['prep', 'open', 'closing', 'closed'].includes(s.phase)) fail();
+  if (!validInteger(s.day, 1, 36525) || !validDate(s.date) || s.date !== addDays(START_DATE, s.day - 1)) fail();
+  if (!validInteger(s.cash) || !validInteger(s.debt) || !validInteger(s.openingCash) || !validNumber(s.minute, OPEN_MINUTE, CLOSE_MINUTE) || !validNumber(s.elapsed, 0, 10000)) fail();
+  let q; try { q = quoteOpening(s.openingPlan); } catch { fail(); }
+  if (s.openingCash !== q.workingCash || !isRecord(s.shop) || !has(SHOP_SIZES, s.shop.sizeId) || !has(LOCATIONS, s.shop.locationId) || !has(PROPERTY_TYPES, s.shop.propertyType)) fail();
+  if (s.shop.openingSizeId !== q.plan.sizeId || s.shop.locationId !== q.plan.locationId || s.shop.propertyType !== q.plan.propertyType || SHOP_SIZES[s.shop.sizeId].seats < SHOP_SIZES[q.plan.sizeId].seats) fail();
+  if (!isRecord(s.shop.equipment) || CATEGORIES.some(k => !has(EQUIPMENT_CATALOG[k], s.shop.equipment[k]))) fail();
+  if (s.shop.shiftSizeId !== null && !has(SHOP_SIZES, s.shop.shiftSizeId)) fail();
+  for (const value of [s.lifetime, s.totals]) {
+    if (!isRecord(value)) fail();
+    for (const k of COUNTERS) if (!(k === 'ratingTotal' ? validNumber(value[k]) : validInteger(value[k]))) fail();
+    if (value.tips !== 0 || value.paid > value.served || value.ratingCount !== value.paid || value.expenses !== EXPENSE_KEYS.reduce((sum, key) => sum + value[key], 0)) fail();
   }
-  if (s.totals.paid > s.totals.served || s.totals.ratingCount !== s.totals.paid || s.totals.expensesPaid > s.totals.expenses || s.totals.procurement !== s.purchaseSpent) fail();
-  const t = s.totals;
-  const financeOutflow = legacy ? 0 : t.capitalSpending + t.loanPrincipalPaid + t.loanInterestPaid;
-  if (s.cash !== t.startCash + t.revenue + t.tips - t.expensesPaid - t.procurement - t.debtPaid - financeOutflow) fail();
-  let tableIds = [1, 2, 3, 4];
-  if (!legacy) {
-    const shop = s.shop; const loan = s.loan; const staff = s.staff;
-    if (!isRecord(shop) || !hasSize(shop.sizeId) || !hasSize(shop.openingSizeId) || typeof shop.legacy !== 'boolean') fail();
-    if (shop.shiftSizeId !== null && !hasSize(shop.shiftSizeId)) fail();
-    if (s.phase === 'prep' ? shop.shiftSizeId !== null : shop.shiftSizeId === null) fail();
-    const plan = SHOP_SIZES[shop.sizeId]; const opening = quoteOpening(shop.openingSizeId);
-    tableIds = plan.tableIds;
-    if (plan.tableIds.length < SHOP_SIZES[shop.openingSizeId].tableIds.length || !validInteger(shop.totalExpansionCost)) fail();
-    if (shop.totalExpansionCost !== quoteOpening(shop.sizeId).totalCost - opening.totalCost || t.capitalSpending > shop.totalExpansionCost) fail();
-    if (shop.legacy && (shop.openingSizeId !== 'large' || shop.sizeId !== 'large')) fail();
-    if (!isRecord(loan)) fail();
-    for (const key of ['originalPrincipal', 'balance', 'dailyPrincipal', 'interestDue', 'principalArrears', 'totalPrincipalPaid', 'totalInterestPaid', 'totalInterestAccrued']) if (!validInteger(loan[key])) fail();
-    if (loan.originalPrincipal !== (shop.legacy ? 0 : opening.loanPrincipal) || loan.dailyPrincipal !== (shop.legacy ? 0 : opening.dailyPrincipal)) fail();
-    if (loan.balance + loan.totalPrincipalPaid !== loan.originalPrincipal || loan.interestDue + loan.totalInterestPaid !== loan.totalInterestAccrued || loan.principalArrears > loan.balance) fail();
-    if (loan.balance !== t.startLoanBalance - t.loanPrincipalPaid || loan.interestDue !== t.startLoanInterestDue + t.interestAccrued - t.loanInterestPaid) fail();
-    if (loan.principalArrears !== t.startLoanPrincipalArrears + t.loanPrincipalDue - t.loanArrearsPaid || t.loanArrearsPaid > t.loanPrincipalPaid) fail();
-    if (t.loanPrincipalPaid > loan.totalPrincipalPaid || t.loanInterestPaid > loan.totalInterestPaid || t.interestAccrued > loan.totalInterestAccrued) fail();
-    if (t.expenses !== t.rent + t.wages + t.hiringFees || s.debt !== t.startDebt + t.expenses - t.expensesPaid - t.debtPaid) fail();
-    if (!isRecord(staff) || !isRecord(staff.hired) || !isRecord(staff.shift) || !validNumber(staff.timer, 0, 12)) fail();
-    for (const role of Object.keys(STAFF_ROLES)) if (typeof staff.hired[role] !== 'boolean' || typeof staff.shift[role] !== 'boolean') fail();
-    if (Object.keys(staff.hired).length !== 2 || Object.keys(staff.shift).length !== 2 || Object.values(staff.hired).filter(Boolean).length > plan.maxStaff) fail();
-    if (s.phase === 'prep' && Object.values(staff.shift).some(Boolean)) fail();
-    if (['open', 'closing'].includes(s.phase) && Object.keys(STAFF_ROLES).some(role => staff.shift[role] !== staff.hired[role])) fail();
-    if (staff.lastAction !== null && (!isRecord(staff.lastAction) || !['order', 'checkout', 'clean'].includes(staff.lastAction.kind) || !tableIds.includes(staff.lastAction.tableId) || !validNumber(staff.lastAction.at, 0, s.elapsed))) fail();
-    const shiftPlan = SHOP_SIZES[shop.shiftSizeId];
-    if (shiftPlan && (shiftPlan.tableIds.length > plan.tableIds.length || Object.values(staff.shift).filter(Boolean).length > shiftPlan.maxStaff)) fail();
-    if (t.rent !== (s.phase === 'closed' ? shiftPlan.dailyExpense : 0)) fail();
-    if (t.wages !== (s.phase === 'closed' ? Object.keys(STAFF_ROLES).reduce((total, role) => total + (staff.shift[role] ? STAFF_ROLES[role].dailyWage : 0), 0) : 0)) fail();
+  const l = s.lifetime, t = s.totals;
+  const cashOut = c => c.expensesPaid + c.procurement + c.capitalSpending + c.depositAdded + c.loanPrincipalPaid + c.loanInterestPaid + c.ownerDraw;
+  if (s.cash !== q.workingCash + l.revenue - cashOut(l) || s.cash !== t.startCash + t.revenue - cashOut(t)) fail();
+  if (!isRecord(s.assets) || ['equipment', 'fitout', 'furniture', 'deposit', 'prepaidRent', 'prepaidProcurement'].some(k => !validInteger(s.assets[k]))) fail();
+  if (s.assets.deposit !== q.deposit + l.depositAdded || s.assets.prepaidRent !== q.prepaidRent - l.prepaidRentUsed || s.assets.prepaidProcurement !== l.procurement - l.stockReceived) fail();
+  if (s.assets.equipment + s.assets.fitout + s.assets.furniture !== q.equipmentCost + q.fitoutCost + q.furnitureCost + l.capitalSpending) fail();
+  if (!isRecord(s.payables) || EXPENSE_KEYS.some(k => !validInteger(s.payables[k])) || s.debt !== Object.values(s.payables).reduce((a, b) => a + b, 0) || s.debt !== l.expenses - l.expensesPaid - l.prepaidRentUsed) fail();
+  const loan = s.loan;
+  if (!isRecord(loan)) fail();
+  for (const k of ['originalPrincipal', 'balance', 'months', 'monthlyPayment', 'scheduledMonths', 'interestDue', 'principalArrears', 'totalPrincipalPaid', 'totalInterestPaid', 'totalInterestAccrued']) if (!validInteger(loan[k])) fail();
+  if (loan.originalPrincipal !== q.loanPrincipal || loan.annualRate !== q.annualRate || loan.months !== q.loanMonths || loan.monthlyPayment !== q.monthlyPayment || !validNumber(loan.interestCarry, 0, 1)) fail();
+  if (loan.balance !== loan.originalPrincipal - l.loanPrincipalPaid || loan.interestDue !== l.interestAccrued - l.loanInterestPaid || loan.principalArrears !== l.loanPrincipalDue - l.loanArrearsPaid || loan.principalArrears > loan.balance) fail();
+  if (loan.totalPrincipalPaid !== l.loanPrincipalPaid || loan.totalInterestPaid !== l.loanInterestPaid || loan.totalInterestAccrued !== l.interestAccrued) fail();
+  for (const key of ['inventory', 'pendingDelivery', 'lastDelivery']) {
+    if (!isRecord(s[key]) || Object.keys(s[key]).length !== Object.keys(INGREDIENTS).length || Object.keys(INGREDIENTS).some(id => !validInteger(s[key][id]))) fail();
   }
-  if (!isRecord(s.jobs) || Object.keys(s.jobs).some((id) => !['coffee', 'kitchen'].includes(id))) fail();
-  for (const station of ['coffee', 'kitchen']) {
-    const job = s.jobs[station];
-    if (job === null) continue;
-    if (!isRecord(job) || MENUS.get(job.menuId)?.station !== station || !validNumber(job.total, 1, 60) || !validNumber(job.remaining, 0, job.total) || typeof job.ready !== 'boolean') fail();
-    if (job.ready !== (job.remaining === 0)) fail();
+  if (!Array.isArray(s.stockLots) || s.stockLots.length > 20000 || !Array.isArray(s.deliveries) || s.deliveries.length > 20000) fail();
+  const inventory = zeroStock(), pending = zeroStock(); const lotIds = new Set(), deliveryIds = new Set();
+  for (const lot of s.stockLots) {
+    if (!isRecord(lot) || !validInteger(lot.id, 1, s.nextLotId - 1) || lotIds.has(lot.id) || !has(INGREDIENTS, lot.ingredientId) || !validInteger(lot.quantity, 1) || !validInteger(lot.unitCost, 1) || !validDate(lot.receivedDate) || !validDate(lot.expiresDate) || lot.receivedDate > s.date || lot.expiresDate <= s.date) fail();
+    inventory[lot.ingredientId] += lot.quantity; lotIds.add(lot.id);
   }
-  if (s.hand !== null && (!isRecord(s.hand) || !MENUS.has(s.hand.menuId))) fail();
-  if (!Array.isArray(s.dirtyTables) || new Set(s.dirtyTables).size !== s.dirtyTables.length || s.dirtyTables.some((id) => !tableIds.includes(id))) fail();
-  if (!Array.isArray(s.customers) || s.customers.length > 12) fail();
-  const ids = new Set();
-  const occupied = new Set();
+  for (const d of s.deliveries) {
+    if (!isRecord(d) || !validInteger(d.id, 1, s.nextDeliveryId - 1) || deliveryIds.has(d.id) || !has(INGREDIENTS, d.ingredientId) || !validInteger(d.quantity, 1) || !validInteger(d.unitCost, 1) || !validDate(d.date) || d.date < s.date || !validNumber(d.minute, OPEN_MINUTE, CLOSE_MINUTE) || !['regular', 'emergency'].includes(d.mode)) fail();
+    pending[d.ingredientId] += d.quantity; deliveryIds.add(d.id);
+  }
+  if (Object.keys(INGREDIENTS).some(id => inventory[id] !== s.inventory[id] || pending[id] !== s.pendingDelivery[id])) fail();
+  if (stockValue(s.stockLots) !== q.openingStockCost + l.stockReceived - l.ingredientCost || stockValue(s.deliveries) !== s.assets.prepaidProcurement) fail();
+  if (!validInteger(s.purchaseBudget) || !validInteger(s.purchaseSpent, 0, s.purchaseBudget) || !Array.isArray(s.regularOrderMonths) || new Set(s.regularOrderMonths).size !== s.regularOrderMonths.length || s.regularOrderMonths.some(m => !/^\d{4}-\d{2}$/.test(m) || m > monthKey(s.date))) fail();
+  if (!isRecord(s.months) || !isRecord(s.months[monthKey(s.date)]) || Object.keys(s.months).length > 1201) fail();
+  const sums = counters();
+  for (const [key, m] of Object.entries(s.months)) {
+    if (!/^\d{4}-\d{2}$/.test(key) || key !== m.month || !validInteger(m.startCash) || !validInteger(m.closingCash) || typeof m.settled !== 'boolean') fail();
+    for (const k of COUNTERS) { if (!(k === 'ratingTotal' ? validNumber(m[k]) : validInteger(m[k]))) fail(); sums[k] += m[k]; }
+    if (m.closingCash !== m.startCash + m.revenue - cashOut(m)) fail();
+  }
+  if (COUNTERS.some(k => Math.abs(l[k] - sums[k]) > 1e-6) || s.purchaseSpent !== s.months[monthKey(s.date)].procurement + s.months[monthKey(s.date)].shipping) fail();
+  const staff = s.staff;
+  if (!isRecord(staff) || !isRecord(staff.hired) || !isRecord(staff.shift) || !isRecord(staff.hours) || !isRecord(staff.shiftHours) || !isRecord(staff.timers) || !isRecord(staff.lastActions)) fail();
+  for (const role of ROLES) if (!validInteger(staff.hired[role], 0, 2) || !validInteger(staff.shift[role], 0, 2) || ![4, 6, 8].includes(staff.hours[role]) || ![4, 6, 8].includes(staff.shiftHours[role]) || !validNumber(staff.timers[role], 0, 100) || !Array.isArray(staff.lastActions[role]) || staff.lastActions[role].length > 6) fail();
+  if (ROLES.reduce((a, r) => a + staff.hired[r], 0) > SHOP_SIZES[s.shop.sizeId].maxStaff || (['open', 'closing'].includes(s.phase) && ROLES.some(r => staff.hired[r] !== staff.shift[r] || staff.hours[r] !== staff.shiftHours[r]))) fail();
+  if (!validNumber(s.reputation, 0, 5) || !isRecord(s.skills) || ['coffee', 'kitchen', 'service'].some(k => !validNumber(s.skills[k], 0, 100)) || !validInteger(s.afterHoursMinutes, 0, 120) || !validInteger(s.ownerDraw, 0, 1000000)) fail();
+  if (!isRecord(s.menu) || Object.keys(s.menu).length !== MENU.length) fail();
+  for (const m of MENU) {
+    const state = s.menu[m.id];
+    if (!isRecord(state) || !validInteger(state.price, 100, 5000) || typeof state.enabled !== 'boolean' || typeof state.unlocked !== 'boolean' || (state.enabled && !state.unlocked) || !validNumber(state.development, 0, 100) || state.unlocked !== (state.development === 100) || !validNumber(state.recipeLevel, 0, 100) || !validInteger(state.salesCount)) fail();
+  }
+  const marketing = s.marketing;
+  if (!isRecord(marketing) || !validNumber(marketing.awareness, 0, 1) || !validInteger(marketing.dailyBudget, 0, 20000) || !validInteger(marketing.monthSpent, 0, 300000) || marketing.monthSpent !== s.months[monthKey(s.date)].advertising || !validNumber(marketing.todayBoost, 0, 1)) fail();
+  for (const k of ['followers', 'posts', 'lastPostDay', 'postsToday', 'reach', 'inquiries', 'attributedVisits']) if (!validInteger(marketing[k])) fail();
+  if (!isRecord(s.weather) || !['clear', 'cloud', 'rain'].includes(s.weather.id) || !validNumber(s.weather.factor, 0.5, 1.2)) fail();
+  if (!validInteger(s.nextCustomerId, 1) || !validInteger(s.nextLotId, 1) || !validInteger(s.nextDeliveryId, 1) || !validInteger(s.seed, 0, 0xffffffff) || !validInteger(s.guestsSpawned) || !validInteger(s.groupsSpawned)) fail();
+  if (!validNumber(s.nextArrival, 0, 900) || !validNumber(s.cleaningReadyAt, 0, s.elapsed + 100) || typeof s.restToday !== 'boolean') fail();
+  if (s.lifetimeServed !== l.paid || s.lifetimeRevenue !== l.revenue) fail();
+  if (!Array.isArray(s.arrivalSchedule) || s.arrivalSchedule.length > 1000 || s.arrivalSchedule.some(a => !isRecord(a) || !validNumber(a.at, 0, 900) || !validInteger(a.quantity, 1, 4))) fail();
+  const tableIds = SHOP_SIZES[s.shop.sizeId].tableIds;
+  const validAction = action => isRecord(action) && ['order', 'checkout', 'clean', 'cook', 'serve'].includes(action.kind)
+    && (action.tableId === null || tableIds.includes(action.tableId)) && [null, 'coffee', 'kitchen'].includes(action.station)
+    && validNumber(action.at, 0, s.elapsed) && validInteger(action.staffIndex, 0, 1);
+  if (staff.lastAction !== null && !validAction(staff.lastAction)) fail();
+  if (ROLES.some(role => staff.lastActions[role].some(action => !validAction(action)))) fail();
+  if (!Array.isArray(s.dirtyTables) || new Set(s.dirtyTables).size !== s.dirtyTables.length || s.dirtyTables.some(id => !tableIds.includes(id))) fail();
+  if (!Array.isArray(s.customers) || s.customers.length > 24) fail();
+  const ids = new Set(), occupied = new Set();
   for (const c of s.customers) {
-    if (!isRecord(c) || typeof c.id !== 'string' || !/^c[1-9]\d*$/.test(c.id) || !validInteger(Number(c.id.slice(1)), 1, s.nextCustomerId - 1) || ids.has(c.id) || !tableIds.includes(c.table) || !MENUS.has(c.menuId) || !CUSTOMER_STATES.has(c.status)) fail();
-    if (typeof c.name !== 'string' || c.name.length > 40 || /[<>]/.test(c.name)) fail();
-    for (const key of ['waitRemaining', 'waitTotal', 'arrivalRemaining', 'eatRemaining', 'leaveRemaining', 'timeWaited']) if (!validNumber(c[key], 0, 1e6)) fail();
-    if (!validNumber(c.rating, 0, 5) || !validNumber(c.patienceFactor, 0.5, 2) || !validInteger(c.style, 0, 5)) fail();
-    if (c.waitRemaining > c.waitTotal) fail();
-    if (c.status !== 'leaving') {
-      if (occupied.has(c.table) || s.dirtyTables.includes(c.table)) fail();
-      occupied.add(c.table);
-    }
+    if (!isRecord(c) || !/^c[1-9]\d*$/.test(c.id) || ids.has(c.id) || !validInteger(Number(c.id.slice(1)), 1, s.nextCustomerId - 1) || !tableIds.includes(c.table) || !MENUS.has(c.menuId) || !['arriving', 'waiting', 'ordered', 'eating', 'paying', 'leaving'].includes(c.status)) fail();
+    if (!validInteger(c.quantity, 1, 4) || c.partySize !== c.quantity || !validInteger(c.unitPrice, 100, 5000) || c.amount !== c.unitPrice * c.quantity || typeof c.name !== 'string' || c.name.length > 40 || /[<>]/.test(c.name)) fail();
+    for (const k of ['waitRemaining', 'waitTotal', 'arrivalRemaining', 'eatRemaining', 'leaveRemaining', 'timeWaited']) if (!validNumber(c[k], 0, 10000)) fail();
+    if (!validNumber(c.rating, 0, 5) || !validNumber(c.quality, 0, 100) || !validInteger(c.style, 0, 5)) fail();
+    if (c.status !== 'leaving') { if (occupied.has(c.table) || s.dirtyTables.includes(c.table)) fail(); occupied.add(c.table); }
     ids.add(c.id);
   }
+  const validDish = d => isRecord(d) && MENUS.has(d.menuId) && validInteger(d.quantity, 1, 4) && validInteger(d.cost) && validNumber(d.quality, 0, 100) && (d.customerId === null || /^c[1-9]\d*$/.test(d.customerId));
+  if (!isRecord(s.jobs) || Object.keys(s.jobs).length !== 2) fail();
+  for (const station of ['coffee', 'kitchen']) {
+    const j = s.jobs[station];
+    if (j !== null && (!validDish(j) || MENUS.get(j.menuId).station !== station || !validNumber(j.total, 0.5, 100) || !validNumber(j.remaining, 0, j.total) || typeof j.ready !== 'boolean' || j.ready !== (j.remaining === 0))) fail();
+  }
+  if (s.hand !== null && !validDish(s.hand)) fail();
   if (['prep', 'closed'].includes(s.phase) && (s.customers.length || s.hand || s.jobs.coffee || s.jobs.kitchen)) fail();
-  if (!Array.isArray(s.history) || s.history.length > 60) fail();
+  if (!Array.isArray(s.history) || s.history.length > 90) fail();
   for (const h of s.history) {
-    if (!isRecord(h) || !validInteger(h.day, 1, s.day)) fail();
-    for (const key of ['revenue', 'tips', 'sales', 'ingredientCost', 'expenses', 'cash', 'startCash', 'debt', 'procurement', 'purchaseBudget', 'purchaseSpent', 'served', 'paid', 'lost', 'waste', 'cleaned']) if (!validInteger(h[key])) fail();
-    if (!validInteger(h.operatingProfit, -1e12, 1e12) || !validInteger(h.cashChange, -1e12, 1e12) || !validNumber(h.rating, 0, 5) || !validNumber(h.reputation, 0, 5)) fail();
-    if (!validStock(h.inventory) || !validStock(h.pendingDelivery)) fail();
-    if (!legacy) {
-      for (const key of ['rent', 'wages', 'hiringFees', 'capitalSpending', 'loanPrincipalPaid', 'loanInterestPaid', 'interestAccrued', 'loanPaid', 'loanBalance', 'loanInterestDue', 'loanPrincipalArrears']) if (!validInteger(h[key])) fail();
-      if (!hasSize(h.sizeId) || !validInteger(h.netProfit, -1e12, 1e12) || h.loanPrincipalArrears > h.loanBalance) fail();
-      if (h.sales !== h.revenue + h.tips || h.expenses !== h.rent + h.wages + h.hiringFees || h.operatingProfit !== h.sales - h.ingredientCost - h.expenses || h.netProfit !== h.operatingProfit - h.interestAccrued || h.loanPaid !== h.loanPrincipalPaid + h.loanInterestPaid || h.cashChange !== h.cash - h.startCash) fail();
-    }
+    if (!isRecord(h) || !validInteger(h.day, 1, s.day) || h.date !== addDays(START_DATE, h.day - 1) || !validInteger(h.cash) || h.operatingProfit !== h.revenue - h.ingredientCost - h.expenses || h.netProfit !== h.operatingProfit - h.interestAccrued || h.cashChange !== h.cash - h.startCash) fail();
   }
   return s;
 }
 
 export class CafeSimulation {
-  constructor(saved = null, options = {}) {
-    if (saved === null || saved === undefined || saved === '') {
-      this.state = initialState(options.sizeId || 'small');
-      return;
-    }
+  constructor(saved = null, openingPlan = DEFAULT_OPENING_PLAN) {
+    if (saved === null || saved === undefined || saved === '') { this.state = initialState(openingPlan); return; }
     let envelope;
     try { envelope = typeof saved === 'string' ? JSON.parse(saved) : clone(saved); }
     catch { throw new Error('セーブデータを読み込めませんでした。'); }
-    if (!isRecord(envelope) || ![1, SAVE_VERSION].includes(envelope.version)) throw new Error('対応していないセーブデータです。');
-    this.state = validateState(envelope.version === 1 ? migrateLegacyState(clone(envelope.state)) : clone(envelope.state));
+    if (!isRecord(envelope) || envelope.version !== SAVE_VERSION) throw new Error('この経営モデルはv3専用です。旧データは元の形式で保管してください。');
+    this.state = validateState(envelope.state);
   }
-
-  serialize() {
-    return JSON.stringify({ version: SAVE_VERSION, state: this.state });
+  serialize() { return JSON.stringify({ version: SAVE_VERSION, state: this.state }); }
+  _random() { this.state.seed = (Math.imul(this.state.seed, 1664525) + 1013904223) >>> 0; return this.state.seed / 4294967296; }
+  _canManage() { return ['prep', 'closed'].includes(this.state.phase); }
+  _month() { return this.state.months[monthKey(this.state.date)]; }
+  _add(key, amount) { if (!amount) return; this.state.totals[key] += amount; this._month()[key] += amount; this.state.lifetime[key] += amount; }
+  _refresh() {
+    const s = this.state, month = this._month(); month.closingCash = s.cash;
+    month.loanBalance = s.loan.balance; month.payables = s.debt; month.inventoryValue = stockValue(s.stockLots);
+    if (s.phase === 'closed' && s.history.at(-1)?.day === s.day) s.history[s.history.length - 1] = this.getSummary();
   }
-
-  _random() {
-    this.state.seed = (Math.imul(this.state.seed, 1664525) + 1013904223) >>> 0;
-    return this.state.seed / 4294967296;
+  _expense(key, amount, paid = false) {
+    if (!amount) return;
+    this._add(key, amount); this._add('expenses', amount);
+    if (paid) { this.state.cash -= amount; this._add('expensesPaid', amount); }
+    else { this.state.payables[key] += amount; this.state.debt += amount; }
   }
-
+  _fixedMonthly(sizeId = this.state.shop.sizeId) {
+    const s = this.state, shop = SHOP_SIZES[sizeId];
+    return { rent: shop.areaTsubo * LOCATIONS[s.shop.locationId].rentPerTsubo,
+      utilities: shop.monthlyUtilities,
+      other: shop.monthlyOther + CATEGORIES.reduce((n, k) => n + EQUIPMENT_CATALOG[k][s.shop.equipment[k]].maintenanceMonthly, 0) };
+  }
+  _dailyWages(roster = this.state.staff.hired, hours = this.state.staff.hours) {
+    return ROLES.reduce((sum, role) => sum + Math.round(roster[role] * hours[role] * LOCATIONS[this.state.shop.locationId].hourlyWage[role] * (1 + STAFF_ROLES[role].burdenRate)), 0);
+  }
   getFinanceOverview() {
-    const s = this.state; const shop = SHOP_SIZES[s.shop.sizeId];
-    const active = ['open', 'closing'].includes(s.phase);
-    const roster = active ? s.staff.shift : s.staff.hired;
-    const dailyWages = Object.keys(STAFF_ROLES).reduce((sum, role) => sum + (roster[role] ? STAFF_ROLES[role].dailyWage : 0), 0);
-    const dailyExpense = active ? SHOP_SIZES[s.shop.shiftSizeId].dailyExpense : shop.dailyExpense;
-    const estimatedInterest = Math.ceil(s.loan.balance / 1000);
-    const dailyPrincipal = Math.min(s.loan.balance, s.loan.dailyPrincipal);
-    const estimatedDailyPayment = s.loan.interestDue + estimatedInterest + Math.min(s.loan.balance, s.loan.principalArrears + dailyPrincipal);
-    return { sizeId: s.shop.sizeId, shop, tableCount: shop.tableIds.length, staffCount: Object.values(s.staff.hired).filter(Boolean).length,
-      maxStaff: shop.maxStaff, dailyExpense, dailyWages, dailyPrincipal, estimatedInterest, estimatedDailyPayment,
-      estimatedDailyOutflow: dailyExpense + dailyWages + estimatedDailyPayment + s.debt,
+    const s = this.state, shop = SHOP_SIZES[s.shop.sizeId], fixed = this._fixedMonthly(), active = ['open', 'closing'].includes(s.phase);
+    const dailyWages = this._dailyWages(active ? s.staff.shift : s.staff.hired, active ? s.staff.shiftHours : s.staff.hours);
+    const monthlyFixed = fixed.rent + fixed.utilities + fixed.other;
+    const dailyExpense = dailyAccrual(monthlyFixed, s.date), estimatedInterest = Math.round(s.loan.balance * s.loan.annualRate / 365);
+    const monthlyPayment = s.loan.balance ? s.loan.monthlyPayment : s.loan.interestDue;
+    const enabled = MENU.filter(m => s.menu[m.id].enabled).map(m => this.getMenuDetails(m.id));
+    const contribution = enabled.length ? enabled.reduce((n, m) => n + m.margin, 0) / enabled.length : 1;
+    return { sizeId: s.shop.sizeId, shop, location: LOCATIONS[s.shop.locationId], tableCount: shop.tableIds.length, seats: shop.seats,
+      staffCount: ROLES.reduce((n, r) => n + s.staff.hired[r], 0), maxStaff: shop.maxStaff,
+      dailyExpense, dailyWages, dailyPrincipal: Math.max(0, Math.round(monthlyPayment / daysInMonth(s.date)) - estimatedInterest), estimatedInterest,
+      estimatedDailyPayment: Math.round(monthlyPayment / daysInMonth(s.date)), estimatedDailyOutflow: dailyExpense + dailyWages + Math.round(monthlyPayment / daysInMonth(s.date)),
+      monthlyRent: fixed.rent, monthlyUtilities: fixed.utilities, monthlyOther: fixed.other,
+      monthlyWages: dailyWages * 26, monthlyFixed, monthlyPayment, annualRate: s.loan.annualRate, interestRate: s.loan.annualRate,
       loanBalance: s.loan.balance, loanInterestDue: s.loan.interestDue, loanPrincipalArrears: s.loan.principalArrears,
-      loanTotalDue: s.loan.balance + s.loan.interestDue, totalPrincipalPaid: s.loan.totalPrincipalPaid,
-      totalInterestPaid: s.loan.totalInterestPaid, interestRate: LOAN_INTEREST_RATE, canManage: ['prep', 'closed'].includes(s.phase) };
+      loanTotalDue: s.loan.balance + s.loan.interestDue, totalPrincipalPaid: s.loan.totalPrincipalPaid, totalInterestPaid: s.loan.totalInterestPaid,
+      cash: s.cash, debt: s.debt, payables: s.debt, payableBreakdown: clone(s.payables), inventoryValue: stockValue(s.stockLots),
+      prepaidProcurement: s.assets.prepaidProcurement, prepaidRent: s.assets.prepaidRent, deposit: s.assets.deposit,
+      equipmentValue: s.assets.equipment, fixedAssets: s.assets.equipment + s.assets.fitout + s.assets.furniture,
+      ownCapital: s.openingPlan.ownCapital, ownerDraw: s.ownerDraw, canManage: this._canManage(),
+      breakEvenCustomers: Math.ceil((monthlyFixed + dailyWages * 26 + monthlyPayment + s.ownerDraw + s.marketing.dailyBudget * 26) / Math.max(1, contribution) / 26),
+      nextPaymentDate: monthEnd(s.date), remainingMonths: Math.max(0, s.loan.months - s.loan.scheduledMonths) };
   }
-
-  getCookingDuration(menuId) {
-    const menu = MENUS.get(menuId);
-    return menu ? menu.duration * (this.state.staff.shift.kitchen ? 0.75 : 1) : 0;
+  getSummary() {
+    const s = this.state, t = s.totals;
+    const operatingProfit = t.revenue - t.ingredientCost - t.expenses;
+    return { ...clone(t), day: s.day, date: s.date, sales: t.revenue, operatingProfit,
+      netProfit: operatingProfit - t.interestAccrued, loanPaid: t.loanPrincipalPaid + t.loanInterestPaid,
+      loanBalance: s.loan.balance, loanInterestDue: s.loan.interestDue, loanPrincipalArrears: s.loan.principalArrears,
+      sizeId: s.shop.sizeId, cash: s.cash, cashChange: s.cash - t.startCash, debt: s.debt, payables: s.debt,
+      purchaseBudget: s.purchaseBudget, purchaseSpent: s.purchaseSpent,
+      rating: t.ratingCount ? t.ratingTotal / t.ratingCount : s.reputation, reputation: s.reputation,
+      inventory: clone(s.inventory), inventoryValue: stockValue(s.stockLots), pendingDelivery: clone(s.pendingDelivery),
+      prepaidProcurement: s.assets.prepaidProcurement, prepaidRent: s.assets.prepaidRent, restDay: s.restToday };
   }
-
-  hireStaff(role) {
-    const s = this.state;
-    if (!['prep', 'closed'].includes(s.phase)) return result(false, '採用は開店前または閉店後に行えます。');
-    if (!hasRole(role)) return result(false, '担当を選んでください。');
-    const definition = STAFF_ROLES[role];
-    if (s.staff.hired[role]) return result(false, 'この担当はすでに採用しています。');
-    if (Object.values(s.staff.hired).filter(Boolean).length >= SHOP_SIZES[s.shop.sizeId].maxStaff) return result(false, 'この規模で雇える人数に達しています。お店を拡張してください。');
-    if (s.cash < definition.hiringFee) return result(false, '採用費を支払う残金が足りません。');
-    s.cash -= definition.hiringFee;
-    s.totals.hiringFees += definition.hiringFee; s.totals.expenses += definition.hiringFee; s.totals.expensesPaid += definition.hiringFee;
-    s.staff.hired[role] = true;
-    this._refreshHistory();
-    return result(true, `${definition.name}のバイトを採用しました。次の営業からお手伝いします。`, { role, hiringFee: definition.hiringFee });
+  getMonthlyReport(month = monthKey(this.state.date)) {
+    const s = this.state, m = s.months[month];
+    if (!m) return null;
+    const cashOut = m.expensesPaid + m.procurement + m.capitalSpending + m.depositAdded + m.loanPrincipalPaid + m.loanInterestPaid + m.ownerDraw;
+    return { ...clone(m), operatingProfit: m.revenue - m.ingredientCost - m.expenses,
+      netProfit: m.revenue - m.ingredientCost - m.expenses - m.interestAccrued,
+      cashIn: m.revenue, cashOut, cashChange: m.closingCash - m.startCash,
+      loanBalance: m.loanBalance ?? s.loan.balance, payables: m.payables ?? s.debt,
+      inventoryValue: m.inventoryValue ?? stockValue(s.stockLots), months: Object.keys(s.months).sort().reverse() };
   }
-
-  dismissStaff(role) {
-    const s = this.state;
-    if (!['prep', 'closed'].includes(s.phase)) return result(false, '雇用の変更は開店前または閉店後に行えます。');
-    if (!hasRole(role) || !s.staff.hired[role]) return result(false, 'この担当は雇用していません。');
-    s.staff.hired[role] = false;
-    this._refreshHistory();
-    return result(true, `${STAFF_ROLES[role].name}の雇用を終了しました。勤務済みの人件費と採用費は戻りません。`, { role });
+  setOwnerDraw(amount) {
+    if (!this._canManage()) return result(false, '生活費は営業終了後か準備中に設定できます。');
+    if (!validInteger(amount, 0, 1000000)) return result(false, '生活費を0〜1,000,000円で設定してください。');
+    this.state.ownerDraw = amount; this._refresh(); return result(true, `毎月の生活費引出しを${yen(amount)}円に設定しました。`);
   }
-
-  expandShop(sizeId) {
-    const s = this.state;
-    if (!['prep', 'closed'].includes(s.phase)) return result(false, '拡張は開店前または閉店後に行えます。');
-    if (!hasSize(sizeId) || SHOP_SIZES[sizeId].tableIds.length <= SHOP_SIZES[s.shop.sizeId].tableIds.length) return result(false, '現在より大きい店舗を選んでください。');
-    const cost = quoteOpening(sizeId).totalCost - quoteOpening(s.shop.sizeId).totalCost;
-    if (s.cash < cost) return result(false, '設備と内装の追加費用を支払う残金が足りません。', { cost });
-    s.cash -= cost; s.totals.capitalSpending += cost; s.shop.totalExpansionCost += cost;
-    s.shop.sizeId = sizeId;
-    this._refreshHistory();
-    return result(true, `${SHOP_SIZES[sizeId].name}に拡張しました。追加設備・内装に${cost.toLocaleString('ja-JP')}円を支払いました。`, { sizeId, cost });
+  _accrueDay() {
+    const s = this.state, fixed = this._fixedMonthly(s.shop.shiftSizeId || s.shop.sizeId);
+    const rent = dailyAccrual(fixed.rent, s.date), prepaid = Math.min(rent, s.assets.prepaidRent);
+    this._expense('rent', rent);
+    if (prepaid) { s.assets.prepaidRent -= prepaid; s.payables.rent -= prepaid; s.debt -= prepaid; this._add('prepaidRentUsed', prepaid); }
+    this._expense('utilities', dailyAccrual(fixed.utilities, s.date));
+    this._expense('other', dailyAccrual(fixed.other, s.date));
+    if (!s.restToday) this._expense('wages', this._dailyWages(s.staff.shift, s.staff.shiftHours));
+    const year = Number(s.date.slice(0, 4));
+    const yearDays = (Date.UTC(year + 1, 0, 1) - Date.UTC(year, 0, 1)) / DAY_MS;
+    const raw = s.loan.balance * s.loan.annualRate / yearDays + s.loan.interestCarry;
+    const interest = Math.floor(raw + 1e-9); s.loan.interestCarry = Math.max(0, raw - interest);
+    s.loan.interestDue += interest; s.loan.totalInterestAccrued += interest; this._add('interestAccrued', interest);
+    if (isMonthEnd(s.date)) this._settleMonth();
   }
-
-  /** Payment consumes cash only once; principal never becomes an operating expense. */
   _applyLoanPayment(amount) {
-    const s = this.state; const loan = s.loan;
-    const interest = Math.min(amount, loan.interestDue);
-    const principal = Math.min(amount - interest, loan.balance);
-    const arrears = Math.min(principal, loan.principalArrears);
-    const paid = interest + principal;
-    s.cash -= paid;
-    loan.interestDue -= interest; loan.totalInterestPaid += interest;
-    loan.balance -= principal; loan.totalPrincipalPaid += principal; loan.principalArrears -= arrears;
-    s.totals.loanInterestPaid += interest; s.totals.loanPrincipalPaid += principal; s.totals.loanArrearsPaid += arrears;
-    return { amount: paid, principal, interest };
+    const s = this.state, interest = Math.min(amount, s.loan.interestDue), principal = Math.min(amount - interest, s.loan.balance);
+    const arrears = Math.min(principal, s.loan.principalArrears);
+    s.cash -= interest + principal; s.loan.interestDue -= interest; s.loan.balance -= principal; s.loan.principalArrears -= arrears;
+    s.loan.totalInterestPaid += interest; s.loan.totalPrincipalPaid += principal;
+    this._add('loanInterestPaid', interest); this._add('loanPrincipalPaid', principal); this._add('loanArrearsPaid', arrears);
+    if (interest + principal) s.loan.lastPaymentDate = s.date;
+    if (!s.loan.balance) s.loan.interestCarry = 0;
+    return { amount: interest + principal, interest, principal };
   }
-
+  _settleMonth() {
+    const s = this.state, month = this._month();
+    if (month.settled) return;
+    for (const key of EXPENSE_KEYS) {
+      const paid = Math.min(s.cash, s.payables[key]); s.cash -= paid; s.payables[key] -= paid; s.debt -= paid;
+      this._add('expensesPaid', paid); this._add('debtPaid', paid);
+    }
+    s.loan.scheduledMonths++;
+    const finalMonth = s.loan.scheduledMonths >= s.loan.months;
+    const scheduled = Math.min(s.loan.balance - s.loan.principalArrears,
+      finalMonth ? s.loan.balance : Math.max(0, s.loan.monthlyPayment - month.interestAccrued));
+    s.loan.principalArrears += scheduled; this._add('loanPrincipalDue', scheduled);
+    this._applyLoanPayment(Math.min(s.cash, s.loan.interestDue + s.loan.principalArrears));
+    const draw = Math.min(s.cash, s.ownerDraw); s.cash -= draw; this._add('ownerDraw', draw); this._add('ownerDrawShortfall', s.ownerDraw - draw);
+    month.settled = true; month.loanBalance = s.loan.balance; month.payables = s.debt; month.inventoryValue = stockValue(s.stockLots);
+  }
   repayLoan(amount) {
-    const s = this.state;
-    if (!['prep', 'closed'].includes(s.phase)) return result(false, '繰上返済は開店前または閉店後に行えます。');
-    if (!validInteger(amount, 1)) return result(false, '返済額は1円以上の整数で指定してください。');
-    if (amount > s.cash) return result(false, '返済額が残金を超えています。');
-    if (amount > s.loan.balance + s.loan.interestDue) return result(false, '返済額がローン残額を超えています。');
-    const payment = this._applyLoanPayment(amount);
-    this._refreshHistory();
-    return result(true, `${payment.amount.toLocaleString('ja-JP')}円を返済しました。${s.loan.balance + s.loan.interestDue === 0 ? '開業ローンを完済しました！' : ''}`, payment);
+    if (!this._canManage()) return result(false, '返済は営業終了後か準備中に行えます。');
+    if (!validInteger(amount, 1) || amount > this.state.cash || amount > this.state.loan.balance + this.state.loan.interestDue) return result(false, '残金とローン残額の範囲内で返済額を指定してください。');
+    const payment = this._applyLoanPayment(amount); this._refresh();
+    return result(true, `${yen(payment.amount)}円を返済しました。`, payment);
   }
-
-  _tickStaff(dt, events) {
+  hireStaff(role, hours = null) {
     const s = this.state;
-    if (!s.staff.shift.hall) return;
-    s.staff.timer += dt;
-    if (s.staff.timer < 12 - 1e-8) return;
-    s.staff.timer = Math.max(0, s.staff.timer - 12);
-    const paying = s.customers.find(c => c.status === 'paying');
-    const waiting = s.customers.find(c => c.status === 'waiting');
-    let action; let detail; let tableId;
-    if (paying) { action = 'checkout'; tableId = paying.table; detail = this.checkout(paying.id); }
-    else if (waiting) { action = 'order'; tableId = waiting.table; detail = this.takeOrder(waiting.id); }
-    else if (s.dirtyTables.length) { action = 'clean'; tableId = s.dirtyTables[0]; detail = this.cleanTable(tableId); }
-    if (detail?.ok) {
-      s.staff.lastAction = { kind: action, tableId, at: s.elapsed };
-      const description = action === 'checkout' ? 'の会計を済ませました' : action === 'order' ? 'の注文を伺いました' : 'を片づけました';
-      events.push({ type: 'staffAction', role: 'hall', kind: action, table: tableId, message: `ホールのバイトがテーブル${tableId}${description}。` });
+    if (!this._canManage()) return result(false, '雇用は準備中か閉店後に変更できます。');
+    if (!has(STAFF_ROLES, role)) return result(false, '担当を選んでください。');
+    if (hours !== null && ![4, 6, 8].includes(hours)) return result(false, '勤務時間は4・6・8時間です。');
+    if (s.staff.hired[role] >= 2 || ROLES.reduce((n, r) => n + s.staff.hired[r], 0) >= SHOP_SIZES[s.shop.sizeId].maxStaff) return result(false, 'この規模の採用上限に達しています。');
+    const fee = STAFF_ROLES[role].hiringFee;
+    if (s.cash < fee) return result(false, '採用・教育費の残金が足りません。');
+    this._expense('hiringFees', fee, true); s.staff.hired[role]++;
+    if (hours !== null) s.staff.hours[role] = hours;
+    this._refresh(); return result(true, `${STAFF_ROLES[role].name}を1名採用しました。採用費${yen(fee)}円。`);
+  }
+  dismissStaff(role) {
+    if (!this._canManage()) return result(false, '雇用は準備中か閉店後に変更できます。');
+    if (!has(STAFF_ROLES, role) || !this.state.staff.hired[role]) return result(false, 'この担当のスタッフはいません。');
+    this.state.staff.hired[role]--; this._refresh(); return result(true, `${STAFF_ROLES[role].name}の次回以降の勤務を1名減らしました。`);
+  }
+  setStaffHours(role, hours) {
+    if (!this._canManage()) return result(false, '勤務時間は開店前に確定します。');
+    if (!has(STAFF_ROLES, role) || ![4, 6, 8].includes(hours)) return result(false, '担当と4・6・8時間の勤務を選んでください。');
+    this.state.staff.hours[role] = hours; this._refresh(); return result(true, `${STAFF_ROLES[role].name}を開店から${hours}時間勤務に設定しました。`);
+  }
+  getExpansionQuote(sizeId) {
+    const s = this.state;
+    if (!has(SHOP_SIZES, sizeId) || SHOP_SIZES[sizeId].areaTsubo <= SHOP_SIZES[s.shop.sizeId].areaTsubo) return result(false, '現在より広い規模を選んでください。', { cost: 0 });
+    const before = SHOP_SIZES[s.shop.sizeId], after = SHOP_SIZES[sizeId], place = LOCATIONS[s.shop.locationId];
+    const fitout = (after.areaTsubo - before.areaTsubo) * PROPERTY_TYPES[s.shop.propertyType].fitoutPerTsubo;
+    const furniture = after.furnitureCost - before.furnitureCost;
+    const deposit = (after.areaTsubo - before.areaTsubo) * place.rentPerTsubo * place.depositMonths;
+    const fixed = this._fixedMonthly(sizeId), cost = fitout + furniture + deposit;
+    return result(true, '隣接区画を拡張するモデルです。追加借入はせず現金で支払います。', { cost, fitout, furniture, deposit,
+      monthlyRent: fixed.rent, monthlyFixed: fixed.rent + fixed.utilities + fixed.other,
+      items: [{ label: '増床部分の工事', amount: fitout }, { label: '追加家具', amount: furniture }, { label: '追加保証金', amount: deposit }] });
+  }
+  expandShop(sizeId) {
+    if (!this._canManage()) return result(false, '拡張は準備中か閉店後に行えます。');
+    const q = this.getExpansionQuote(sizeId); if (!q.ok) return q;
+    const s = this.state;
+    if (s.cash < q.cost) return result(false, '拡張費用の残金が足りません。');
+    s.cash -= q.cost; s.assets.fitout += q.fitout; s.assets.furniture += q.furniture; s.assets.deposit += q.deposit;
+    this._add('capitalSpending', q.fitout + q.furniture); this._add('depositAdded', q.deposit);
+    s.shop.totalExpansionCost += q.cost; s.shop.sizeId = sizeId; this._refresh();
+    return result(true, `${SHOP_SIZES[sizeId].name}へ拡張しました。商圏の需要は自動では増えません。`, { cost: q.cost });
+  }
+  getUpgradeQuote(category, rank) {
+    if (!has(EQUIPMENT_CATALOG, category) || !has(EQUIPMENT_CATALOG[category], rank)) return result(false, '設備とランクを選んでください。', { cost: 0 });
+    const ranks = ['basic', 'standard', 'premium'];
+    if (ranks.indexOf(rank) <= ranks.indexOf(this.state.shop.equipment[category])) return result(false, '現在より上のランクを選んでください。', { cost: 0 });
+    const equipment = EQUIPMENT_CATALOG[category][rank];
+    return result(true, '新しい機器一式の購入額です。旧機器は予備資産として保有し、売却益は計上しません。', { cost: equipment.price, equipment, items: clone(equipment.items) });
+  }
+  upgradeEquipment(category, rank) {
+    if (!this._canManage()) return result(false, '設備は準備中か閉店後に購入できます。');
+    const q = this.getUpgradeQuote(category, rank); if (!q.ok) return q;
+    if (this.state.cash < q.cost) return result(false, '設備購入の残金が足りません。');
+    this.state.cash -= q.cost; this.state.assets.equipment += q.cost; this._add('capitalSpending', q.cost);
+    this.state.shop.equipment[category] = rank; this.state.shop.totalUpgradeCost += q.cost; this._refresh();
+    return result(true, `${q.equipment.name}を導入しました。`, { cost: q.cost });
+  }
+  _freshness(menu) {
+    const date = this.state.date;
+    const values = Object.keys(menu.recipe).map(id => {
+      const lots = this.state.stockLots.filter(l => l.ingredientId === id).sort((a, b) => a.expiresDate.localeCompare(b.expiresDate));
+      if (!lots.length) return 0.6;
+      return clamp((dateValue(lots[0].expiresDate) - dateValue(date)) / DAY_MS / INGREDIENTS[id].shelfLifeDays, 0, 1);
+    });
+    return values.reduce((a, b) => a + b, 0) / values.length;
+  }
+  getMenuDetails(id) {
+    const m = MENUS.get(id); if (!m) return null;
+    const s = this.state, current = s.menu[id], equipment = EQUIPMENT_CATALOG[m.station][s.shop.equipment[m.station]];
+    const economics = calculateMenuEconomics({ basePrice: m.basePrice, price: current.price, skill: s.skills[m.category],
+      recipeLevel: current.recipeLevel, freshness: this._freshness(m), equipmentBonus: equipment.qualityBonus,
+      priceTolerance: LOCATIONS[s.shop.locationId].priceTolerance });
+    const { quality, fairPrice } = economics;
+    const ingredientCost = Object.entries(m.recipe).reduce((sum, [key, quantity]) => {
+      const lot = s.stockLots.filter(l => l.ingredientId === key).sort((a, b) => a.expiresDate.localeCompare(b.expiresDate))[0];
+      return sum + quantity * (lot?.unitCost ?? INGREDIENTS[key].cost);
+    }, 0);
+    const acceptance = current.enabled && current.unlocked ? economics.acceptance : 0;
+    return { ...m, ...clone(current), quality: Math.round(quality * 10) / 10, ingredientCost,
+      margin: current.price - ingredientCost, marginRate: (current.price - ingredientCost) / current.price,
+      fairPrice, acceptance, availableServings: this.availableServings(id), developmentCost: m.developmentCost,
+      developmentMaterials: Object.fromEntries(Object.entries(m.recipe).map(([k, n]) => [k, n * 2])),
+      canDevelop: s.phase === 'closed' && s.afterHoursMinutes >= 60 && current.recipeLevel < 100,
+      note: '納得価格と注文率は、品質・立地・価格から計算するゲームモデルです。' };
+  }
+  setMenuPrice(id, price) {
+    if (!this._canManage()) return result(false, '販売価格は準備中か閉店後に設定できます。');
+    if (!MENUS.has(id) || !validInteger(price, 100, 5000)) return result(false, '価格を100〜5,000円の整数で設定してください。');
+    this.state.menu[id].price = price; this._refresh(); return result(true, `${MENUS.get(id).name}を${yen(price)}円に設定しました。`);
+  }
+  setMenuEnabled(id, enabled) {
+    if (!this._canManage()) return result(false, '販売メニューは準備中か閉店後に変更できます。');
+    if (!MENUS.has(id) || typeof enabled !== 'boolean' || (enabled && !this.state.menu[id].unlocked)) return result(false, '未開発の商品は販売できません。');
+    this.state.menu[id].enabled = enabled; this._refresh(); return result(true, `${MENUS.get(id).name}を${enabled ? '販売' : '休止'}にしました。`);
+  }
+  _gainSkill(category, amount) { this.state.skills[category] = clamp(this.state.skills[category] + amount * (1 - this.state.skills[category] / 105), 0, 100); }
+  _recipeAvailable(recipe) { return Object.entries(recipe).every(([id, n]) => this.state.inventory[id] >= n); }
+  _consume(recipe, kind = 'cooking') {
+    const s = this.state; let cost = 0;
+    for (const [id, quantity] of Object.entries(recipe)) {
+      let need = quantity;
+      const lots = s.stockLots.filter(l => l.ingredientId === id).sort((a, b) => a.expiresDate.localeCompare(b.expiresDate) || a.id - b.id);
+      for (const lot of lots) { const take = Math.min(need, lot.quantity); lot.quantity -= take; need -= take; cost += take * lot.unitCost; if (!need) break; }
+      s.inventory[id] -= quantity;
+    }
+    s.stockLots = s.stockLots.filter(l => l.quantity > 0); this._add('ingredientCost', cost);
+    if (kind === 'practice') this._add('practiceCost', cost);
+    if (kind === 'waste') this._add('wasteCost', cost);
+    return cost;
+  }
+  practice(category) {
+    const s = this.state;
+    if (s.phase !== 'closed') return result(false, '練習は閉店後に行えます。');
+    if (!['coffee', 'kitchen', 'service'].includes(category) || s.afterHoursMinutes < 30) return result(false, '練習には閉店後の持ち時間が30分必要です。');
+    const recipe = category === 'coffee' ? { beans: 3, milk: 2 } : category === 'kitchen' ? { bread: 2, butter: 1, eggs: 1, greens: 1 } : {};
+    if (!this._recipeAvailable(recipe)) return result(false, '練習用の材料が足りません。');
+    if (s.skills[category] >= 100) return result(false, 'この技能は上限に達しています。');
+    const before = s.skills[category], cost = this._consume(recipe, 'practice');
+    s.afterHoursMinutes -= 30; this._gainSkill(category, 4); this._refresh();
+    return result(true, `30分練習しました。技能 +${(s.skills[category] - before).toFixed(1)}、材料原価${yen(cost)}円。`, { cost, gain: s.skills[category] - before });
+  }
+  developMenu(id) {
+    const s = this.state, m = MENUS.get(id);
+    if (s.phase !== 'closed') return result(false, 'メニュー開発は閉店後に行えます。');
+    if (!m || s.afterHoursMinutes < 60) return result(false, '開発には閉店後の持ち時間が60分必要です。');
+    if (s.menu[id].recipeLevel >= 100) return result(false, 'このレシピは完成度の上限です。');
+    const recipe = Object.fromEntries(Object.entries(m.recipe).map(([key, n]) => [key, n * 2]));
+    if (!this._recipeAvailable(recipe) || s.cash < m.developmentCost) return result(false, '試作2食分の材料と開発費を用意してください。');
+    const cost = this._consume(recipe, 'practice'); this._expense('research', m.developmentCost, true); s.afterHoursMinutes -= 60;
+    const current = s.menu[id]; current.development = Math.min(100, current.development + 50);
+    current.recipeLevel = Math.min(100, current.recipeLevel + 9 * (1 - current.recipeLevel / 125));
+    if (!current.unlocked && current.development === 100) { current.unlocked = true; current.enabled = true; }
+    this._gainSkill(m.category, 2); this._refresh();
+    return result(true, current.unlocked ? `${m.name}のレシピを改良しました。` : `${m.name}の開発が${current.development}%進みました。`, { cost: cost + m.developmentCost, unlocked: current.unlocked });
+  }
+  postSNS() {
+    const s = this.state, m = s.marketing;
+    if (s.phase !== 'closed' || s.afterHoursMinutes < 15) return result(false, 'SNS投稿には閉店後の持ち時間が15分必要です。');
+    const gain = 0.045 * (1 - m.awareness) / (1 + m.postsToday * 0.7);
+    const followers = Math.max(1, Math.round((4 + s.reputation * 1.5) / (1 + m.postsToday * 0.7)));
+    m.awareness = clamp(m.awareness + gain, 0, 1); m.followers += followers; m.posts++; m.postsToday++; m.lastPostDay = s.day;
+    m.reach += Math.round(20 + m.followers * 0.3); s.afterHoursMinutes -= 15; this._refresh();
+    return result(true, `SNSへ投稿しました。認知が少し広がりました。フォロワー +${followers}。`, { awarenessGain: gain, followers });
+  }
+  setAdBudget(amount) {
+    if (!this._canManage()) return result(false, '広告予算は準備中か閉店後に設定できます。');
+    if (!validInteger(amount, 0, 20000)) return result(false, '広告予算は1日0〜20,000円です。');
+    this.state.marketing.dailyBudget = amount; this._refresh(); return result(true, `営業日の広告予算を${yen(amount)}円に設定しました。月上限は300,000円です。`);
+  }
+  _runAdvertising() {
+    const s = this.state, m = s.marketing;
+    const spend = Math.min(m.dailyBudget, s.cash, 300000 - m.monthSpent);
+    if (spend <= 0) { m.todayBoost = 0; return; }
+    this._expense('advertising', spend, true); m.monthSpent += spend;
+    m.todayBoost = Math.min(0.35, Math.log1p(spend / 500) * 0.085);
+    m.awareness = clamp(m.awareness + (1 - m.awareness) * Math.log1p(spend / 1000) * 0.012, 0, 1);
+    const reach = Math.round(Math.sqrt(spend) * (14 + this._random() * 8));
+    m.reach += reach; m.inquiries += Math.round(reach * 0.012 * (0.5 + s.reputation / 5));
+  }
+  getDemandForecast() {
+    const s = this.state, location = LOCATIONS[s.shop.locationId], shop = SHOP_SIZES[s.shop.sizeId];
+    const weekday = new Date(`${s.date}T00:00:00Z`).getUTCDay();
+    const enabled = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked).map(m => this.getMenuDetails(m.id));
+    const avg = key => enabled.length ? enabled.reduce((sum, m) => sum + m[key], 0) / enabled.length : 0;
+    const acceptance = avg('acceptance');
+    const demand = calculateDemand({ baseDailyCustomers: location.baseDailyCustomers, weekdayFactor: location.weekdayFactors[weekday],
+      weatherFactor: s.weather.factor, awareness: s.marketing.awareness, reputation: s.reputation,
+      priceAcceptance: acceptance, advertisingBoost: s.marketing.todayBoost, seats: shop.seats, tableCount: shop.tableIds.length });
+    return { ...demand, seats: shop.seats, tables: shop.tableIds.length,
+      date: s.date, weekday, weather: clone(s.weather), averagePrice: Math.round(avg('price')), averageQuality: Math.round(avg('quality')),
+      priceAcceptance: acceptance, note: '人数のシナリオ予測です。満席・品切れ・待ち時間で実際の会計人数は下がります。規模を広げても商圏需要は増えません。' };
+  }
+  getProcurementOverview() {
+    const s = this.state, cap = EQUIPMENT_CATALOG.refrigeration[s.shop.equipment.refrigeration].storageCapacity;
+    const storage = Object.fromEntries(['dry', 'cold', 'frozen'].map(kind => [kind, { used: Object.entries(s.inventory).reduce((n, [id, q]) => n + (INGREDIENTS[id].storage === kind ? q * INGREDIENTS[id].volume : 0), 0), capacity: cap[kind] }]));
+    const regularOrdered = s.regularOrderMonths.includes(monthKey(s.date));
+    return { month: monthKey(s.date), regularOrdered, canRegularOrder: this._canManage() && !regularOrdered,
+      purchaseBudget: s.purchaseBudget, purchaseSpent: s.purchaseSpent, budgetRemaining: s.purchaseBudget - s.purchaseSpent,
+      prepaid: s.assets.prepaidProcurement, inventoryValue: stockValue(s.stockLots), stockLots: clone(s.stockLots),
+      deliveries: clone(s.deliveries).sort((a, b) => a.date.localeCompare(b.date) || a.minute - b.minute || a.id - b.id),
+      pendingDelivery: clone(s.pendingDelivery), storage, emergencyMarkup: 0.15, emergencyFee: 1500, emergencyLeadMinutes: 120 };
+  }
+  setBudget(amount) {
+    if (!validInteger(amount, this.state.purchaseSpent, 10000000)) return result(false, '仕入予算は今月の発注済額以上、10,000,000円以下にしてください。');
+    this.state.purchaseBudget = amount; this._refresh(); return result(true, `今月の仕入予算を${yen(amount)}円に設定しました。`);
+  }
+  quoteOrder(cart, mode = 'regular') {
+    const s = this.state;
+    const fail = message => result(false, message, { cost: 0, total: 0, totalCost: 0, quantities: zeroStock(), costs: zeroStock(), deliveries: [], storageWarnings: [] });
+    if (!['regular', 'emergency'].includes(mode) || !isRecord(cart) || Object.keys(cart).some(id => !has(INGREDIENTS, id))) return fail('発注内容を確認してください。');
+    if (mode === 'regular' && !this._canManage()) return fail('通常発注は準備中か閉店後に確定します。');
+    if (mode === 'regular' && s.regularOrderMonths.includes(monthKey(s.date))) return fail('今月の通常発注は確定済みです。不足分は緊急便で補えます。');
+    const quantities = zeroStock(), costs = zeroStock(), deliveries = [], cleanCart = {};
+    let ingredientsCost = 0;
+    for (const [id, packs] of Object.entries(cart)) {
+      if (!validInteger(packs, 0, 1000)) return fail('パック数は0〜1,000の整数で指定してください。');
+      if (!packs) continue;
+      cleanCart[id] = packs; const item = INGREDIENTS[id], quantity = packs * item.pack;
+      const unitCost = mode === 'emergency' ? Math.ceil(item.cost * 1.15) : item.cost;
+      quantities[id] = quantity; costs[id] = quantity * unitCost; ingredientsCost += costs[id];
+      if (mode === 'emergency') {
+        const sameDay = ['open', 'closing'].includes(s.phase) && s.minute + 120 <= CLOSE_MINUTE;
+        deliveries.push({ ingredientId: id, quantity, unitCost, date: sameDay ? s.date : addDays(s.date, 1), minute: sameDay ? Math.ceil(s.minute + 120) : OPEN_MINUTE, mode });
+      } else {
+        const first = addDays(s.date, 1), last = monthEnd(s.date) >= first ? monthEnd(s.date) : first;
+        const span = Math.floor((dateValue(last) - dateValue(first)) / DAY_MS);
+        // Whole packs are divided across the standing order's delivery dates.
+        const count = Math.min(packs, Math.floor(span / item.deliveryEveryDays) + 1);
+        for (let i = 0; i < count; i++) {
+          const splitPacks = Math.floor(packs / count) + (i < packs % count ? 1 : 0);
+          const offset = count <= 1 ? 0 : Math.min(span, Math.floor(i * (span + 1) / count));
+          deliveries.push({ ingredientId: id, quantity: splitPacks * item.pack, unitCost, date: addDays(first, offset), minute: OPEN_MINUTE, mode });
+        }
+      }
+    }
+    if (!ingredientsCost) return fail('仕入れる食材を1パック以上選んでください。');
+    const shipping = mode === 'emergency' ? 1500 : 0, totalCost = ingredientsCost + shipping;
+    if (totalCost > s.cash) return fail('発注額が残金を超えています。');
+    if (s.purchaseSpent + totalCost > s.purchaseBudget) return fail('今月の仕入予算を超えています。');
+    const storageWarnings = [], cap = this.getProcurementOverview().storage;
+    const deliveriesByDate = {};
+    for (const d of deliveries) { const key = `${d.date}/${INGREDIENTS[d.ingredientId].storage}`; deliveriesByDate[key] = (deliveriesByDate[key] || 0) + d.quantity * INGREDIENTS[d.ingredientId].volume; }
+    for (const [key, volume] of Object.entries(deliveriesByDate)) {
+      const [date, kind] = key.split('/');
+      if (volume > cap[kind].capacity) return fail(`${date}の納品が${kind === 'cold' ? '冷蔵' : kind === 'frozen' ? '冷凍' : '常温'}容量を超えます。数量を減らしてください。`);
+      if (volume + cap[kind].used > cap[kind].capacity) storageWarnings.push(`${date}は現在庫と合わせると容量超過の可能性があります。届くまでに保管場所を確保してください。`);
+    }
+    return result(true, mode === 'regular' ? '今月1回の契約で、食材の期限に合わせて分納します。' : '単価15%割増と送料1,500円。営業中は約2ゲーム時間、閉店後は翌朝に届きます。',
+      { cost: totalCost, total: totalCost, totalCost, ingredientsCost, shipping, costs, quantities, cart: cleanCart, mode,
+        deliveries: deliveries.sort((a, b) => a.date.localeCompare(b.date) || a.minute - b.minute), storageWarnings });
+  }
+  placeOrder(cart, mode = 'regular') {
+    const q = this.quoteOrder(cart, mode); if (!q.ok) return q;
+    const s = this.state; s.cash -= q.ingredientsCost; s.assets.prepaidProcurement += q.ingredientsCost; this._add('procurement', q.ingredientsCost);
+    this._expense('shipping', q.shipping, true); s.purchaseSpent += q.totalCost;
+    for (const delivery of q.deliveries) { s.deliveries.push({ ...delivery, id: s.nextDeliveryId++ }); s.pendingDelivery[delivery.ingredientId] += delivery.quantity; }
+    if (mode === 'regular') { s.regularOrderMonths.push(monthKey(s.date)); this._add('regularOrders', 1); }
+    else this._add('emergencyOrders', 1);
+    this._refresh(); return result(true, `${yen(q.totalCost)}円を前払いして発注しました。未納の食材はまだ使えません。`, q);
+  }
+  suggestMonthlyOrder() {
+    const s = this.state, forecast = this.getDemandForecast(), enabled = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
+    const days = Math.max(1, daysInMonth(s.date) - dayOfMonth(s.date));
+    const recent = s.history.filter(day => !day.restDay && day.openDays).slice(-7);
+    const actualDaily = recent.length ? recent.reduce((sum, day) => sum + day.paid, 0) / recent.length : forecast.expected;
+    const expectedSales = recent.length >= 3 ? actualDaily * 0.65 + forecast.expected * 0.35 : forecast.expected;
+    const needs = zeroStock();
+    for (const menu of enabled) for (const [id, amount] of Object.entries(menu.recipe)) needs[id] += expectedSales * days * amount / Math.max(1, enabled.length) * 1.08;
+    const cart = {};
+    for (const [id, demand] of Object.entries(needs)) {
+      const freshStock = s.stockLots.filter(l => l.ingredientId === id).reduce((n, l) => n + Math.min(l.quantity, Math.max(0, (dateValue(l.expiresDate) - dateValue(s.date)) / DAY_MS) * demand / days), 0);
+      const quantity = Math.max(0, demand - freshStock - s.pendingDelivery[id]);
+      if (quantity > 0) cart[id] = Math.ceil(quantity / INGREDIENTS[id].pack);
+    }
+    return cart;
+  }
+  _receiveDeliveries(events = []) {
+    const s = this.state, due = s.deliveries.filter(d => d.date < s.date || (d.date === s.date && d.minute <= s.minute + 1e-8));
+    if (!due.length) return;
+    const ids = new Set(due.map(d => d.id)); s.deliveries = s.deliveries.filter(d => !ids.has(d.id));
+    for (const d of due) {
+      const item = INGREDIENTS[d.ingredientId], storage = this.getProcurementOverview().storage[item.storage];
+      const accepted = Math.min(d.quantity, Math.max(0, Math.floor((storage.capacity - storage.used + 1e-8) / item.volume)));
+      s.assets.prepaidProcurement -= d.quantity * d.unitCost; this._add('stockReceived', d.quantity * d.unitCost);
+      s.pendingDelivery[d.ingredientId] -= d.quantity; s.lastDelivery[d.ingredientId] += accepted;
+      if (accepted) { s.stockLots.push({ id: s.nextLotId++, ingredientId: d.ingredientId, quantity: accepted, unitCost: d.unitCost, receivedDate: s.date, expiresDate: addDays(s.date, item.shelfLifeDays), source: d.mode }); s.inventory[d.ingredientId] += accepted; }
+      const waste = d.quantity - accepted;
+      if (waste) { this._add('ingredientCost', waste * d.unitCost); this._add('wasteCost', waste * d.unitCost); this._add('waste', waste); }
+      events.push({ type: 'delivery', ingredientId: d.ingredientId, quantity: accepted, waste,
+        message: `${item.name}が${accepted}${item.unit}届きました。${waste ? `容量不足の${waste}${item.unit}は受入廃棄です。` : ''}` });
     }
   }
-
-  availableServings(menuId) {
-    const menu = MENUS.get(menuId);
-    if (!menu) return 0;
-    return Math.min(...Object.entries(menu.recipe).map(([id, amount]) => Math.floor(this.state.inventory[id] / amount)));
-  }
-
-  /** Helps the UI explain a depleted business without silently granting money. */
-  getRecoveryStatus() {
+  _expireStock() {
     const s = this.state;
-    const projected = Object.fromEntries(Object.keys(INGREDIENTS).map((id) => [id, s.inventory[id] + s.pendingDelivery[id]]));
-    const canSellNow = MENU.some((menu) => this.availableServings(menu.id) > 0);
-    const canSellTomorrow = MENU.some((menu) => Object.entries(menu.recipe).every(([id, amount]) => projected[id] >= amount));
-    const minimumRestockCost = Math.min(...MENU.map((menu) => Object.entries(menu.recipe).reduce((total, [id, amount]) => {
-      const ingredient = INGREDIENTS[id];
-      return total + Math.ceil(Math.max(0, amount - projected[id]) / ingredient.pack) * ingredient.pack * ingredient.cost;
-    }, 0)));
-    const canAffordRestock = s.cash >= minimumRestockCost;
-    const canContinue = canSellNow || canSellTomorrow || canAffordRestock;
-    return { canSellNow, canSellTomorrow, minimumRestockCost, canAffordRestock, canContinue, stranded: ['prep', 'closed'].includes(s.phase) && !canContinue };
+    for (const lot of s.stockLots.filter(l => l.expiresDate <= s.date)) {
+      s.inventory[lot.ingredientId] -= lot.quantity;
+      this._add('ingredientCost', lot.quantity * lot.unitCost); this._add('wasteCost', lot.quantity * lot.unitCost); this._add('waste', lot.quantity);
+    }
+    s.stockLots = s.stockLots.filter(l => l.expiresDate > s.date);
   }
-
+  availableServings(menuId) {
+    const m = MENUS.get(menuId); return m ? Math.min(...Object.entries(m.recipe).map(([id, amount]) => Math.floor(this.state.inventory[id] / amount))) : 0;
+  }
+  getRecoveryStatus() {
+    const s = this.state, menus = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
+    const tomorrow = Object.fromEntries(Object.keys(INGREDIENTS).map(id => [id, s.inventory[id] + s.deliveries.filter(d => d.ingredientId === id && d.date <= addDays(s.date, 1)).reduce((n, d) => n + d.quantity, 0)]));
+    const canSellNow = menus.some(m => this.availableServings(m.id) > 0), canSellTomorrow = menus.some(m => Object.entries(m.recipe).every(([id, n]) => tomorrow[id] >= n));
+    const minimumRestockCost = menus.length ? Math.min(...menus.map(m => Object.entries(m.recipe).reduce((sum, [id, n]) => sum + Math.ceil(Math.max(0, n - tomorrow[id]) / INGREDIENTS[id].pack) * INGREDIENTS[id].pack * Math.ceil(INGREDIENTS[id].cost * 1.15), 1500))) : 0;
+    const canAffordRestock = menus.length > 0 && s.cash >= minimumRestockCost;
+    return { canSellNow, canSellTomorrow, minimumRestockCost, canAffordRestock, canContinue: canSellNow || canSellTomorrow || canAffordRestock,
+      stranded: this._canManage() && !(canSellNow || canSellTomorrow || canAffordRestock) };
+  }
+  _activeStaff(role) {
+    const s = this.state;
+    return ['open', 'closing'].includes(s.phase) && s.elapsed * MINUTES_PER_SECOND < s.staff.shiftHours[role] * 60 ? s.staff.shift[role] : 0;
+  }
+  _recordStaff(role, kind, customer = null, station = null) {
+    const s = this.state, action = { kind, tableId: customer?.table ?? null, station, at: s.elapsed, staffIndex: Math.floor(s.elapsed / 4) % Math.max(1, s.staff.shift[role]) };
+    s.staff.lastActions[role].push(action); s.staff.lastActions[role] = s.staff.lastActions[role].slice(-6); s.staff.lastAction = action;
+  }
+  _tickStaff(dt, events) {
+    const s = this.state;
+    for (const role of ROLES) {
+      const count = this._activeStaff(role); if (!count) continue;
+      s.staff.timers[role] += dt;
+      const cadence = (role === 'hall' ? 6 : 5) / count;
+      if (s.staff.timers[role] + 1e-8 < cadence) continue;
+      s.staff.timers[role] = Math.max(0, s.staff.timers[role] - cadence);
+      let action = null, customer = null, station = null, detail = null;
+      if (role === 'hall') {
+        customer = s.customers.find(c => c.status === 'paying');
+        if (customer) { action = 'checkout'; detail = this.checkout(customer.id); }
+        if (!detail) {
+          customer = s.customers.find(c => c.status === 'ordered' && Object.values(s.jobs).some(j => j?.ready && this._dishMatches(j, c)));
+          if (customer) { station = MENUS.get(customer.menuId).station; action = 'serve'; detail = this._serveDish(customer, s.jobs[station]); if (detail.ok) s.jobs[station] = null; }
+        }
+        if (!detail) { customer = s.customers.find(c => c.status === 'waiting'); if (customer) { action = 'order'; detail = this.takeOrder(customer.id); } }
+        if (!detail && s.dirtyTables.length) { const tableId = s.dirtyTables[0]; action = 'clean'; customer = { table: tableId }; detail = this.cleanTable(tableId); }
+      } else {
+        customer = s.customers.find(c => c.status === 'ordered' && !s.jobs[MENUS.get(c.menuId).station] && !this._hasDishFor(c) && this.availableServings(c.menuId) >= c.quantity);
+        if (customer) { action = 'cook'; station = MENUS.get(customer.menuId).station; detail = this.startCooking(customer.menuId, customer.quantity, customer.id); }
+      }
+      if (detail?.ok) { this._recordStaff(role, action, customer, station); events.push({ type: 'staffAction', role, kind: action, table: customer?.table, message: `${STAFF_ROLES[role].name}が${action === 'cook' ? '調理' : action === 'serve' ? '配膳' : action === 'checkout' ? '会計' : action === 'clean' ? '片づけ' : '注文受付'}を行いました。` }); }
+    }
+    s.staff.timer = s.staff.timers.hall;
+  }
+  _makeArrivalSchedule() {
+    const s = this.state, forecast = this.getDemandForecast();
+    let people = Math.max(0, Math.round(forecast.potential * (0.78 + this._random() * 0.44)));
+    const schedule = [];
+    while (people > 0) {
+      const choice = this._random(); let quantity = choice < 0.44 ? 1 : choice < 0.82 ? 2 : choice < 0.94 ? 3 : 4;
+      quantity = Math.min(quantity, people); people -= quantity;
+      const p = this._random(), fraction = this._random();
+      const minute = p < 0.16 ? 15 + fraction * 105 : p < 0.61 ? 120 + fraction * 180 : p < 0.88 ? 300 + fraction * 120 : 420 + fraction * 75;
+      schedule.push({ at: minute / MINUTES_PER_SECOND, quantity });
+    }
+    schedule.sort((a, b) => a.at - b.at);
+    if (schedule.length) schedule[0].at = 5;
+    s.arrivalSchedule = schedule; s.nextArrival = schedule[0]?.at || 0;
+  }
   openDay() {
-    if (this.state.phase !== 'prep') return result(false, '開店できるのは営業準備中だけです。');
-    this.state.staff.shift = clone(this.state.staff.hired);
-    this.state.staff.timer = 0;
-    this.state.staff.lastAction = null;
-    this.state.shop.shiftSizeId = this.state.shop.sizeId;
-    this.state.phase = 'open';
-    this.state.minute = OPEN_MINUTE;
-    this.state.nextArrival = this.state.day === 1 ? 28 : 21;
-    this._spawnCustomer();
-    return result(true, `${this.state.day}日目の営業をはじめました。最初のお客さまをお迎えしましょう。`);
+    const s = this.state;
+    if (s.phase !== 'prep') return result(false, '開店できるのは営業準備中だけです。');
+    s.staff.shift = clone(s.staff.hired); s.staff.shiftHours = clone(s.staff.hours);
+    s.staff.timer = 0; s.staff.timers = { hall: 0, kitchen: 0 }; s.staff.lastAction = null; s.staff.lastActions = { hall: [], kitchen: [] };
+    s.shop.shiftSizeId = s.shop.sizeId; s.phase = 'open'; s.restToday = false; s.minute = OPEN_MINUTE;
+    this._add('openDays', 1); this._runAdvertising(); this._makeArrivalSchedule(); this._refresh();
+    return result(true, `${s.date}の営業をはじめました。`, { forecast: this.getDemandForecast() });
   }
-
   requestClosing() {
     if (this.state.phase !== 'open') return result(false, 'いまは新規受付を終了できません。');
-    this.state.phase = 'closing';
+    this.state.phase = 'closing'; this.state.arrivalSchedule = []; this.state.nextArrival = 0; this._refresh();
     return result(true, '新規受付を終了しました。店内のお客さまの対応を終えたら精算しましょう。');
   }
-
-  _spawnCustomer() {
+  _lostDemand(quantity, reason) { this._add('lost', quantity); this._add(reason, quantity); }
+  _spawnCustomer(quantity = 1) {
     const s = this.state;
-    const available = SHOP_SIZES[s.shop.sizeId].tableIds.filter((table) => !s.dirtyTables.includes(table) && !s.customers.some((c) => c.table === table && c.status !== 'leaving'));
-    const sellable = MENU.filter((m) => this.availableServings(m.id) > 0);
-    if (!available.length || !sellable.length || s.phase !== 'open') return false;
-    const tutorialMenus = ['coffee', 'toast', 'latte', 'matcha', 'sandwich', 'cake'];
-    const preferred = s.day === 1 ? tutorialMenus[s.guestsSpawned] : null;
-    const menu = sellable.find((m) => m.id === preferred) || sellable[Math.floor(this._random() * sellable.length)];
-    const sequence = s.nextCustomerId++;
-    const patienceFactor = s.day === 1 ? 1 : 0.9 + this._random() * 0.3;
-    const waitTotal = (s.day === 1 ? 210 : 150) * patienceFactor;
-    const c = {
-      id: `c${sequence}`,
-      name: NAMES[(sequence - 1) % NAMES.length],
-      table: available[0],
-      menuId: menu.id,
-      status: 'arriving',
-      waitRemaining: waitTotal,
-      waitTotal,
-      arrivalRemaining: 5,
-      eatRemaining: 0,
-      leaveRemaining: 0,
-      timeWaited: 0,
-      rating: 0,
-      patienceFactor,
-      style: (sequence - 1) % 6,
-    };
-    s.customers.push(c);
-    s.guestsSpawned++;
+    if (s.phase !== 'open' || !validInteger(quantity, 1, 4)) return false;
+    this._add('arrivals', quantity); this._add('groups', 1);
+    const enabled = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
+    if (!enabled.length) { this._lostDemand(quantity, 'lostStock'); return false; }
+    // Preferences are chosen before stock checks; out-of-stock demand is a lost opportunity.
+    const menu = enabled[Math.floor(this._random() * enabled.length)], details = this.getMenuDetails(menu.id);
+    if (this._random() > details.acceptance) { this._lostDemand(quantity, 'lostPrice'); return false; }
+    if (this.availableServings(menu.id) < quantity) { this._lostDemand(quantity, 'lostStock'); return false; }
+    const table = SHOP_SIZES[s.shop.sizeId].tableIds.find(id => !s.dirtyTables.includes(id) && !s.customers.some(c => c.table === id && c.status !== 'leaving'));
+    if (!table) { this._lostDemand(quantity, 'lostFull'); return false; }
+    const sequence = s.nextCustomerId++, waitTotal = (16 + this._random() * 6) / MINUTES_PER_SECOND;
+    const c = { id: `c${sequence}`, name: NAMES[(sequence - 1) % NAMES.length], table, menuId: menu.id,
+      quantity, partySize: quantity, unitPrice: s.menu[menu.id].price, amount: s.menu[menu.id].price * quantity,
+      status: 'arriving', waitRemaining: waitTotal, waitTotal, arrivalRemaining: 4, eatRemaining: 0, leaveRemaining: 0,
+      timeWaited: 0, rating: 0, quality: details.quality, patienceFactor: 1, style: (sequence - 1) % 6 };
+    s.customers.push(c); s.guestsSpawned += quantity; s.groupsSpawned++; this._add('admitted', quantity);
+    if (s.marketing.todayBoost && this._random() < s.marketing.todayBoost) s.marketing.attributedVisits += quantity;
     return c;
   }
-
-  /** Real elapsed seconds. Substeps preserve timed transitions after a long frame. */
   tick(dtSeconds) {
     if (!validNumber(dtSeconds, 0, 3600)) return result(false, '経過時間が正しくありません。', { events: [] });
     const events = [];
-    if (!['open', 'closing'].includes(this.state.phase) || dtSeconds === 0) return result(true, '', { events });
+    if (!['open', 'closing'].includes(this.state.phase) || !dtSeconds) return result(true, '', { events });
     let remaining = dtSeconds;
-    while (remaining > 1e-8) {
-      const step = Math.min(remaining, 0.25);
-      this._tickStep(step, events);
-      remaining -= step;
-    }
-    return result(true, '', { events });
+    while (remaining > 1e-8) { const step = Math.min(0.5, remaining); this._tickStep(step, events); remaining -= step; }
+    this._refresh(); return result(true, '', { events });
   }
-
   _tickStep(dt, events) {
-    const s = this.state;
-    s.elapsed += dt;
-    s.minute = Math.min(CLOSE_MINUTE, s.minute + dt * MINUTES_PER_SECOND);
-    if (s.phase === 'open' && s.minute >= CLOSE_MINUTE - 1e-8) {
-      s.minute = CLOSE_MINUTE;
-      s.phase = 'closing';
-      events.push({ type: 'closing', message: '18:00になりました。新規受付を終了します。' });
-    }
+    const s = this.state; s.elapsed += dt; s.minute = Math.min(CLOSE_MINUTE, OPEN_MINUTE + s.elapsed * MINUTES_PER_SECOND);
+    this._receiveDeliveries(events);
+    if (s.phase === 'open' && s.minute >= CLOSE_MINUTE - 1e-8) { s.minute = CLOSE_MINUTE; s.phase = 'closing'; s.arrivalSchedule = []; events.push({ type: 'closing', message: '18:00になりました。新規受付を終了します。' }); }
     for (const [station, job] of Object.entries(s.jobs)) {
       if (!job || job.ready) continue;
       job.remaining = Math.max(0, job.remaining - dt);
-      if (job.remaining < 1e-8) {
-        job.remaining = 0;
-        job.ready = true;
-        events.push({ type: 'dishReady', station, menuId: job.menuId, message: `${MENUS.get(job.menuId).name}ができました。` });
-      }
+      if (job.remaining < 1e-8) { job.remaining = 0; job.ready = true; events.push({ type: 'dishReady', station, menuId: job.menuId, quantity: job.quantity, message: `${MENUS.get(job.menuId).name}が${job.quantity}人分できました。` }); }
     }
     for (const c of s.customers) {
       if (c.status === 'arriving') {
         c.arrivalRemaining = Math.max(0, c.arrivalRemaining - dt);
-        if (c.arrivalRemaining < 1e-8) {
-          c.arrivalRemaining = 0;
-          c.status = 'waiting';
-          events.push({ type: 'customerWaiting', customerId: c.id, table: c.table });
-        }
+        if (c.arrivalRemaining < 1e-8) { c.arrivalRemaining = 0; c.status = 'waiting'; events.push({ type: 'customerWaiting', customerId: c.id, table: c.table }); }
       } else if (['waiting', 'ordered', 'paying'].includes(c.status)) {
-        c.waitRemaining = Math.max(0, c.waitRemaining - dt);
-        if (c.status !== 'paying') c.timeWaited += dt;
-        if (c.waitRemaining <= 0) {
-          this._loseCustomer(c);
-          events.push({ type: 'customerLost', customerId: c.id, message: `${c.name}さんは待ちきれずに帰ってしまいました。` });
-        }
+        c.waitRemaining = Math.max(0, c.waitRemaining - dt); if (c.status !== 'paying') c.timeWaited += dt;
+        if (c.waitRemaining <= 0) { this._loseCustomer(c); events.push({ type: 'customerLost', customerId: c.id, quantity: c.quantity, message: `${c.name}さんの組が待ちきれずに帰りました。` }); }
       } else if (c.status === 'eating') {
         c.eatRemaining = Math.max(0, c.eatRemaining - dt);
-        if (c.eatRemaining <= 0) {
-          c.status = 'paying';
-          c.waitTotal = 180;
-          c.waitRemaining = c.waitTotal;
-          events.push({ type: 'checkoutReady', customerId: c.id, message: `${c.name}さんがお会計を待っています。` });
-        }
+        if (c.eatRemaining <= 0) { c.status = 'paying'; c.waitTotal = 14 / MINUTES_PER_SECOND; c.waitRemaining = c.waitTotal; events.push({ type: 'checkoutReady', customerId: c.id, message: `${c.name}さんの組がお会計を待っています。` }); }
       } else if (c.status === 'leaving') c.leaveRemaining = Math.max(0, c.leaveRemaining - dt);
     }
-    s.customers = s.customers.filter((c) => c.status !== 'leaving' || c.leaveRemaining > 0);
+    s.customers = s.customers.filter(c => c.status !== 'leaving' || c.leaveRemaining > 0);
     this._tickStaff(dt, events);
     if (s.phase === 'open') {
-      s.nextArrival = Math.max(0, s.nextArrival - dt);
-      if (s.nextArrival <= 0) {
-        const guest = this._spawnCustomer();
-        if (guest) {
-          events.push({ type: 'customerArrived', customerId: guest.id, table: guest.table });
-          const rush = s.minute >= 690 && s.minute <= 810 ? 0.78 : 1;
-          s.nextArrival = Math.max(20, (38 + this._random() * 16 - Math.min(s.day - 1, 7) * 1.4) * rush);
-        } else s.nextArrival = 6;
+      while (s.arrivalSchedule.length && s.arrivalSchedule[0].at <= s.elapsed + 1e-8) {
+        const arrival = s.arrivalSchedule.shift(), guest = this._spawnCustomer(arrival.quantity);
+        if (guest) events.push({ type: 'customerArrived', customerId: guest.id, table: guest.table, quantity: guest.quantity });
       }
+      s.nextArrival = s.arrivalSchedule.length ? Math.max(0, s.arrivalSchedule[0].at - s.elapsed) : 0;
     }
   }
-
   takeOrder(customerId) {
-    const c = this.state.customers.find((guest) => guest.id === customerId);
+    const c = this.state.customers.find(guest => guest.id === customerId);
     if (!c || c.status !== 'waiting') return result(false, 'このお客さまは注文を待っていません。');
-    c.status = 'ordered';
-    c.waitTotal = (this.state.day === 1 ? 220 : 170) * c.patienceFactor;
-    c.waitRemaining = c.waitTotal;
-    return result(true, `${c.name}さん：${MENUS.get(c.menuId).name}をお願いします。`, { customer: clone(c), menu: MENUS.get(c.menuId) });
+    c.status = 'ordered'; c.unitPrice = this.state.menu[c.menuId].price; c.amount = c.unitPrice * c.quantity;
+    c.waitTotal = 22 / MINUTES_PER_SECOND; c.waitRemaining = c.waitTotal;
+    this._gainSkill('service', 0.035 * c.quantity);
+    return result(true, `${c.name}さん：${MENUS.get(c.menuId).name}を${c.quantity}人分お願いします。`, { customer: clone(c), menu: MENUS.get(c.menuId) });
   }
-
-  startCooking(menuId) {
-    const s = this.state;
+  _dishMatches(dish, c) { return dish.menuId === c.menuId && dish.quantity === c.quantity && (dish.customerId === null || dish.customerId === c.id); }
+  _hasDishFor(c) { return [this.state.hand, ...Object.values(this.state.jobs)].some(d => d && this._dishMatches(d, c)); }
+  getCookingDuration(menuId, quantity = 1) {
+    const m = MENUS.get(menuId); if (!m) return 0;
+    const s = this.state, equipment = EQUIPMENT_CATALOG[m.station][s.shop.equipment[m.station]];
+    const skillFactor = 1.15 - s.skills[m.category] * 0.004;
+    const assistance = 1 - Math.min(0.18, this._activeStaff('kitchen') * 0.09);
+    const batch = m.duration * (1 + (clamp(quantity, 1, 4) - 1) * 0.58) * equipment.speedFactor * skillFactor * assistance;
+    const capacityLimit = quantity / equipment.capacity * 60 / MINUTES_PER_SECOND;
+    return Math.round(Math.max(1, batch, capacityLimit) * 10) / 10;
+  }
+  startCooking(menuId, quantity = null, customerId = null) {
+    const s = this.state, m = MENUS.get(menuId);
     if (!['open', 'closing'].includes(s.phase)) return result(false, '開店後に調理をはじめられます。');
-    const menu = MENUS.get(menuId);
-    if (!menu) return result(false, 'メニューが見つかりません。');
-    if (s.jobs[menu.station]) return result(false, 'この設備は使用中です。できあがった料理を受け取ってください。');
-    const missing = Object.entries(menu.recipe).filter(([id, amount]) => s.inventory[id] < amount);
-    if (missing.length) return result(false, `${missing.map(([id]) => INGREDIENTS[id].name).join('・')}の在庫が足りません。`);
-    for (const [id, amount] of Object.entries(menu.recipe)) {
-      s.inventory[id] -= amount;
-      s.totals.ingredientCost += INGREDIENTS[id].cost * amount;
-    }
-    const duration = this.getCookingDuration(menuId);
-    s.jobs[menu.station] = { menuId, total: duration, remaining: duration, ready: false };
-    return result(true, `${menu.name}を準備しています。`, { station: menu.station, duration });
+    if (!m || !s.menu[menuId].unlocked || !s.menu[menuId].enabled) return result(false, '販売中のメニューを選んでください。');
+    if (s.jobs[m.station]) return result(false, 'この設備は使用中です。完成品を受け取ってください。');
+    const customer = customerId === null ? s.customers.find(c => c.status === 'ordered' && c.menuId === menuId && !this._hasDishFor(c)) : s.customers.find(c => c.id === customerId && c.status === 'ordered' && c.menuId === menuId);
+    if (customerId !== null && !customer) return result(false, '調理する注文が見つかりません。');
+    if (customer && this._hasDishFor(customer)) return result(false, 'この組の料理は準備済みです。');
+    const count = quantity ?? customer?.quantity ?? 1;
+    if (!validInteger(count, 1, 4) || (customer && count !== customer.quantity)) return result(false, '注文の人数と調理数を合わせてください。');
+    const recipe = Object.fromEntries(Object.entries(m.recipe).map(([id, n]) => [id, n * count]));
+    if (!this._recipeAvailable(recipe)) return result(false, `${count}人分の材料が足りません。`);
+    const quality = this.getMenuDetails(menuId).quality, cost = this._consume(recipe), duration = this.getCookingDuration(menuId, count);
+    s.jobs[m.station] = { menuId, quantity: count, customerId: customer?.id ?? null, quality, cost, total: duration, remaining: duration, ready: false };
+    this._gainSkill(m.category, 0.075 * count); s.menu[menuId].recipeLevel = Math.min(100, s.menu[menuId].recipeLevel + 0.02 * count);
+    return result(true, `${m.name}を${count}人分準備しています。`, { station: m.station, duration, quantity: count, customerId: customer?.id ?? null });
   }
-
   collectDish(station) {
     const s = this.state;
     if (!['coffee', 'kitchen'].includes(station)) return result(false, '設備が見つかりません。');
     if (s.hand) return result(false, 'トレーがいっぱいです。先に配膳してください。');
-    const job = s.jobs[station];
-    if (!job) return result(false, '受け取れる料理はありません。');
-    if (!job.ready) return result(false, 'まだ準備中です。もう少しお待ちください。');
-    s.hand = { menuId: job.menuId };
-    s.jobs[station] = null;
-    return result(true, `${MENUS.get(s.hand.menuId).name}をトレーにのせました。`, { menuId: s.hand.menuId });
+    const job = s.jobs[station]; if (!job || !job.ready) return result(false, job ? 'まだ準備中です。' : '受け取れる料理はありません。');
+    const { menuId, quantity, customerId, quality, cost } = job;
+    s.hand = { menuId, quantity, customerId, quality, cost }; s.jobs[station] = null;
+    return result(true, `${MENUS.get(menuId).name}を${quantity}人分トレーにのせました。`, { menuId, quantity });
   }
-
-  serve(customerId) {
-    const s = this.state;
-    const c = s.customers.find((guest) => guest.id === customerId);
+  _serveDish(c, dish) {
     if (!c || c.status !== 'ordered') return result(false, '注文を受けたお客さまに配膳してください。');
+    if (!dish || !this._dishMatches(dish, c)) return result(false, `ご注文は${MENUS.get(c.menuId).name} ${c.quantity}人分です。`);
+    const fair = this.getMenuDetails(c.menuId).fairPrice;
+    c.quality = dish.quality;
+    c.rating = clamp(2.25 + dish.quality * 0.032 + this.state.skills.service * 0.005 - Math.max(0, c.timeWaited * MINUTES_PER_SECOND - 6) * 0.045 - Math.max(0, c.unitPrice / fair - 1) * 0.8, 1, 5);
+    c.status = 'eating'; c.eatRemaining = (28 + this._random() * 17) / MINUTES_PER_SECOND; c.waitRemaining = 0;
+    this._add('served', c.quantity); this._add('servedGroups', 1); this._gainSkill('service', 0.06 * c.quantity);
+    return result(true, `${c.name}さんの組へ${c.quantity}人分お届けしました。`, { rating: c.rating, quantity: c.quantity });
+  }
+  serve(customerId) {
+    const s = this.state, c = s.customers.find(guest => guest.id === customerId);
     if (!s.hand) return result(false, '料理を受け取ってから配膳してください。');
-    if (s.hand.menuId !== c.menuId) return result(false, `ご注文は${MENUS.get(c.menuId).name}です。`);
-    c.rating = clamp(5 - c.timeWaited / 75, 1, 5);
-    c.status = 'eating';
-    c.eatRemaining = 18 + this._random() * 10;
-    c.waitRemaining = 0;
-    s.hand = null;
-    s.totals.served++;
-    return result(true, `${c.name}さんに${MENUS.get(c.menuId).name}をお届けしました。`, { rating: c.rating });
+    const answer = this._serveDish(c, s.hand); if (answer.ok) s.hand = null; return answer;
   }
-
   checkout(customerId) {
-    const s = this.state;
-    const c = s.customers.find((guest) => guest.id === customerId);
+    const s = this.state, c = s.customers.find(guest => guest.id === customerId);
     if (!c || c.status !== 'paying') return result(false, 'お会計を待っているお客さまはいません。');
-    const menu = MENUS.get(c.menuId);
-    const rating = clamp(c.rating - (c.waitTotal - c.waitRemaining) / 150, 1, 5);
-    const tip = Math.round(menu.price * Math.max(0, rating - 3.5) * 0.04);
-    s.cash += menu.price + tip;
-    s.totals.revenue += menu.price;
-    s.totals.tips += tip;
-    s.totals.paid++;
-    s.totals.ratingTotal += rating;
-    s.totals.ratingCount++;
-    s.lifetimeServed++;
-    s.lifetimeRevenue += menu.price + tip;
-    s.reputation = clamp(s.reputation * 0.9 + rating * 0.1, 0, 5);
-    let debtPayment = 0;
-    if (s.debt > 0) {
-      debtPayment = Math.min(s.cash, s.debt);
-      s.cash -= debtPayment;
-      s.debt -= debtPayment;
-      s.totals.debtPaid += debtPayment;
-    }
-    c.status = 'leaving';
-    c.leaveRemaining = 4;
-    c.waitRemaining = 0;
-    this._dirty(c.table);
-    return result(true, `${menu.price + tip}円を受け取りました。${tip ? `（チップ ${tip}円）` : ''}${debtPayment ? ` 未払い経費に ${debtPayment}円を充当しました。` : ''}`, { amount: menu.price + tip, price: menu.price, tip, rating, debtPayment });
+    const rating = clamp(c.rating - (c.waitTotal - c.waitRemaining) * MINUTES_PER_SECOND * 0.025, 1, 5), amount = c.amount;
+    s.cash += amount; this._add('revenue', amount); this._add('paid', c.quantity); this._add('paidGroups', 1);
+    this._add('ratingTotal', rating * c.quantity); this._add('ratingCount', c.quantity);
+    s.lifetimeServed += c.quantity; s.lifetimeRevenue += amount; s.menu[c.menuId].salesCount += c.quantity;
+    s.reputation = clamp(s.reputation * 0.94 + rating * 0.06, 0, 5);
+    if (rating >= 4) { s.marketing.awareness = clamp(s.marketing.awareness + (1 - s.marketing.awareness) * c.quantity * 0.001, 0, 1); s.marketing.followers += c.quantity; }
+    c.status = 'leaving'; c.leaveRemaining = 4; c.waitRemaining = 0; this._dirty(c.table); this._refresh();
+    return result(true, `${c.quantity}名さまから${yen(amount)}円を受け取りました。`, { amount, price: c.unitPrice, unitPrice: c.unitPrice, quantity: c.quantity, tip: 0, rating, debtPayment: 0 });
   }
-
-  _dirty(table) {
-    if (!this.state.dirtyTables.includes(table)) this.state.dirtyTables.push(table);
-  }
-
-  _loseCustomer(c) {
+  _dirty(table) { if (!this.state.dirtyTables.includes(table)) this.state.dirtyTables.push(table); }
+  _loseCustomer(c, reason = 'lostWait') {
     if (c.status === 'leaving') return;
     if (['ordered', 'eating', 'paying'].includes(c.status)) this._dirty(c.table);
-    c.status = 'leaving';
-    c.leaveRemaining = 4;
-    c.waitRemaining = 0;
-    this.state.totals.lost++;
-    this.state.reputation = Math.max(0, this.state.reputation - 0.08);
+    this._lostDemand(c.quantity, reason);
+    this.state.reputation = clamp(this.state.reputation - 0.025 * c.quantity, 0, 5);
+    c.status = 'leaving'; c.leaveRemaining = 4; c.waitRemaining = 0;
   }
-
   declineOrder(customerId) {
-    const c = this.state.customers.find((guest) => guest.id === customerId);
-    if (!c || !['waiting', 'ordered'].includes(c.status)) return result(false, 'この注文はお断りできません。');
-    this._loseCustomer(c);
-    return result(true, '品切れをお伝えしました。在庫は閉店後に発注できます。');
+    const c = this.state.customers.find(guest => guest.id === customerId);
+    if (!c || !['waiting', 'ordered'].includes(c.status)) return result(false, '注文待ちのお客さまに品切れをお伝えできます。');
+    this._loseCustomer(c, 'lostStock'); return result(true, `${c.name}さんの組に品切れをお伝えしました。`);
   }
-
   cleanTable(tableId) {
     const s = this.state;
-    if (!SHOP_SIZES[s.shop.sizeId].tableIds.includes(tableId)) return result(false, 'テーブルが見つかりません。');
     if (!s.dirtyTables.includes(tableId)) return result(false, 'このテーブルはきれいです。');
-    if (s.customers.some((c) => c.table === tableId && c.status !== 'leaving')) return result(false, 'まだお客さまが使用中です。');
-    s.dirtyTables = s.dirtyTables.filter((id) => id !== tableId);
-    s.totals.cleaned++;
-    return result(true, `テーブル ${tableId} を片付けました。次のお客さまをご案内できます。`);
+    if (s.customers.some(c => c.table === tableId && c.status !== 'leaving')) return result(false, 'お客さまが席にいらっしゃいます。');
+    if (s.elapsed + 1e-8 < s.cleaningReadyAt) return result(false, '洗い場で前の食器を片づけています。');
+    const equipment = EQUIPMENT_CATALOG.washing[s.shop.equipment.washing];
+    s.cleaningReadyAt = s.elapsed + 60 / equipment.capacity / MINUTES_PER_SECOND;
+    s.dirtyTables = s.dirtyTables.filter(id => id !== tableId); this._add('cleaned', 1); return result(true, `テーブル${tableId}を片づけました。`);
   }
-
+  _discardDish(dish) { this._add('waste', dish.quantity); this._add('wasteCost', dish.cost); }
   discardHand() {
-    if (!this.state.hand) return result(false, 'トレーは空です。');
-    this.state.hand = null;
-    this.state.totals.waste++;
-    return result(true, '料理を片付けました。使用した材料は戻りません。');
+    if (!this.state.hand) return result(false, 'トレーに料理はありません。');
+    this._discardDish(this.state.hand); this.state.hand = null; return result(true, '料理を廃棄しました。調理時の原価は戻りません。');
   }
-
   closeDay() {
     const s = this.state;
-    if (!['open', 'closing'].includes(s.phase)) return result(false, s.phase === 'closed' ? '本日の精算は完了しています。' : '開店してから精算してください。');
-    let unserved = 0;
-    for (const c of s.customers) {
-      if (c.status !== 'leaving') {
-        this._loseCustomer(c);
-        unserved++;
-      }
-    }
-    for (const station of ['coffee', 'kitchen']) {
-      if (s.jobs[station]) s.totals.waste++;
-      s.jobs[station] = null;
-    }
-    if (s.hand) s.totals.waste++;
-    s.hand = null;
-    s.customers = [];
-    const oldDebtPayment = Math.min(s.cash, s.debt);
-    s.cash -= oldDebtPayment; s.debt -= oldDebtPayment; s.totals.debtPaid += oldDebtPayment;
-    const rent = SHOP_SIZES[s.shop.shiftSizeId].dailyExpense;
-    const wages = Object.keys(STAFF_ROLES).reduce((total, role) => total + (s.staff.shift[role] ? STAFF_ROLES[role].dailyWage : 0), 0);
-    const expense = rent + wages;
-    const paid = Math.min(s.cash, expense);
-    s.cash -= paid; s.debt += expense - paid;
-    s.totals.rent += rent; s.totals.wages += wages;
-    s.totals.expenses += expense; s.totals.expensesPaid += paid;
-    const interest = Math.ceil(s.loan.balance / 1000);
-    s.loan.interestDue += interest; s.loan.totalInterestAccrued += interest; s.totals.interestAccrued += interest;
-    const newPrincipalDue = Math.min(s.loan.dailyPrincipal, s.loan.balance - s.loan.principalArrears);
-    s.loan.principalArrears += newPrincipalDue; s.totals.loanPrincipalDue += newPrincipalDue;
-    this._applyLoanPayment(Math.min(s.cash, s.loan.interestDue + s.loan.principalArrears));
-    s.phase = 'closed';
-    const summary = this.getSummary();
-    s.history.push(clone(summary));
-    if (s.history.length > 60) s.history.shift();
-    return result(true, '本日の営業を終了しました。在庫と予算を確認し、明日の仕入れを準備しましょう。', { summary, unserved });
+    if (!['open', 'closing'].includes(s.phase)) return result(false, '閉店できるのは営業中だけです。');
+    for (const c of s.customers) if (c.status !== 'leaving') this._loseCustomer(c);
+    for (const dish of [s.hand, ...Object.values(s.jobs)]) if (dish) this._discardDish(dish);
+    s.customers = []; s.jobs = { coffee: null, kitchen: null }; s.hand = null; s.arrivalSchedule = []; s.nextArrival = 0;
+    // A same-day courier still arrives before the next morning if the shop closes early.
+    s.minute = CLOSE_MINUTE; this._receiveDeliveries(); this._add('days', 1); this._accrueDay(); s.phase = 'closed';
+    s.marketing.awareness = clamp(s.marketing.awareness * 0.997, 0, 1); this._refresh();
+    s.history.push(this.getSummary()); s.history = s.history.slice(-90); this._refresh();
+    return result(true, `${s.date}の営業を終了しました。経費は発生計上し、月末に支払います。`, { summary: this.getSummary() });
   }
-
-  setBudget(amount) {
+  restDay() {
     const s = this.state;
-    if (!['prep', 'closed'].includes(s.phase)) return result(false, '予算は営業準備中または閉店後に設定できます。');
-    if (!validInteger(amount) || amount < s.purchaseSpent) return result(false, '予算は発注済み金額以上の整数で設定してください。');
-    if (amount > s.cash + s.purchaseSpent) return result(false, '予算は使える残金の範囲で設定してください。');
-    s.purchaseBudget = amount;
-    this._refreshHistory();
-    return result(true, `仕入れ予算を ${amount.toLocaleString('ja-JP')} 円に設定しました。`);
+    if (s.phase !== 'prep') return result(false, '休業は営業準備中に選べます。');
+    s.restToday = true; s.staff.shift = { hall: 0, kitchen: 0 }; s.staff.shiftHours = clone(s.staff.hours);
+    s.shop.shiftSizeId = s.shop.sizeId; s.phase = 'closing';
+    return this.closeDay();
   }
-
-  quoteOrder(cart) {
-    if (!isRecord(cart)) return result(false, '発注内容が正しくありません。', { total: 0, items: [], quantities: zeroStock() });
-    const items = [];
-    const quantities = zeroStock();
-    let total = 0;
-    for (const [id, packs] of Object.entries(cart)) {
-      const ingredient = INGREDIENTS[id];
-      if (!Object.hasOwn(INGREDIENTS, id) || !ingredient || !validInteger(packs, 0, 999)) return result(false, '発注数は 0〜999 の整数で指定してください。', { total: 0, items: [], quantities: zeroStock() });
-      if (packs === 0) continue;
-      const units = packs * ingredient.pack;
-      const amount = units * ingredient.cost;
-      quantities[id] = units;
-      total += amount;
-      items.push({ id, name: ingredient.name, packs, units, cost: ingredient.cost, total: amount });
-    }
-    return result(true, '', { total, items, quantities });
-  }
-
-  placeOrder(cart) {
-    const s = this.state;
-    if (!['prep', 'closed'].includes(s.phase)) return result(false, '発注は営業準備中または閉店後に行えます。');
-    const quote = this.quoteOrder(cart);
-    if (!quote.ok) return quote;
-    if (quote.total === 0) return result(false, '発注する商品を選んでください。');
-    if (quote.total > s.cash) return result(false, '残金が足りません。発注数を減らしてください。');
-    if (quote.total > s.purchaseBudget - s.purchaseSpent) return result(false, '仕入れ予算を超えています。予算か発注数を見直してください。');
-    for (const [id, amount] of Object.entries(quote.quantities)) {
-      if (s.inventory[id] + s.pendingDelivery[id] + amount > 1e8) return result(false, '保管できる数量を超えています。');
-    }
-    s.cash -= quote.total;
-    s.purchaseSpent += quote.total;
-    s.totals.procurement += quote.total;
-    for (const [id, amount] of Object.entries(quote.quantities)) s.pendingDelivery[id] += amount;
-    this._refreshHistory();
-    return result(true, `${quote.total.toLocaleString('ja-JP')} 円で発注しました。商品は翌朝に届きます。`, { total: quote.total, items: quote.items });
-  }
-
   nextDay() {
     const s = this.state;
-    if (s.phase !== 'closed') return result(false, '本日の営業を精算してから翌日に進んでください。');
-    this._refreshHistory();
-    const delivered = clone(s.pendingDelivery);
-    for (const [id, amount] of Object.entries(delivered)) s.inventory[id] += amount;
-    s.pendingDelivery = zeroStock();
-    s.lastDelivery = delivered;
-    s.day++;
-    s.phase = 'prep';
-    s.minute = OPEN_MINUTE;
-    s.elapsed = 0;
-    s.customers = [];
-    s.jobs = { coffee: null, kitchen: null };
-    s.hand = null;
-    s.dirtyTables = [];
-    s.totals = newTotals(s.cash, s.debt, s.loan);
-    s.shop.shiftSizeId = null;
-    s.staff.shift = { hall: false, kitchen: false };
-    s.staff.timer = 0;
-    s.staff.lastAction = null;
-    s.purchaseSpent = 0;
-    s.purchaseBudget = Math.min(s.cash, s.purchaseBudget);
-    s.nextArrival = 21;
-    s.guestsSpawned = 0;
-    const units = Object.values(delivered).reduce((sum, amount) => sum + amount, 0);
-    return result(true, `${s.day}日目の朝です。${units ? '発注した商品が届きました。' : '在庫を確認して営業をはじめましょう。'}`, { delivered });
+    if (s.phase !== 'closed') return result(false, '閉店の精算を済ませてください。');
+    const oldMonth = monthKey(s.date); this._refresh();
+    s.day++; s.date = addDays(s.date, 1); s.phase = 'prep'; s.minute = OPEN_MINUTE; s.elapsed = 0;
+    s.staff.shift = { hall: 0, kitchen: 0 }; s.staff.timers = { hall: 0, kitchen: 0 }; s.staff.timer = 0;
+    s.staff.lastAction = null; s.staff.lastActions = { hall: [], kitchen: [] }; s.shop.shiftSizeId = null;
+    s.afterHoursMinutes = 120; s.marketing.postsToday = 0; s.marketing.todayBoost = 0;
+    s.guestsSpawned = 0; s.groupsSpawned = 0; s.restToday = false; s.dirtyTables = []; s.cleaningReadyAt = 0; s.lastDelivery = zeroStock();
+    if (oldMonth !== monthKey(s.date)) {
+      s.purchaseSpent = 0; s.marketing.monthSpent = 0;
+      s.months[monthKey(s.date)] = { ...counters(), month: monthKey(s.date), startCash: s.cash, closingCash: s.cash, settled: false };
+    }
+    s.totals = dayTotals(s);
+    const r = this._random(); s.weather = r < 0.58 ? { id: 'clear', name: '晴れ', factor: 1 } : r < 0.82 ? { id: 'cloud', name: 'くもり', factor: 0.96 } : { id: 'rain', name: '雨', factor: 0.77 };
+    this._expireStock(); const events = []; this._receiveDeliveries(events); this._refresh();
+    return result(true, `${s.date}。納品と期限を確認して開店しましょう。`, { deliveries: clone(s.lastDelivery), events });
   }
-
-  getSummary() {
+  _autoOwnerStep() {
     const s = this.state;
-    const t = s.totals;
-    return {
-      day: s.day,
-      revenue: t.revenue,
-      tips: t.tips,
-      sales: t.revenue + t.tips,
-      ingredientCost: t.ingredientCost,
-      expenses: t.expenses,
-      operatingProfit: t.revenue + t.tips - t.ingredientCost - t.expenses,
-      netProfit: t.revenue + t.tips - t.ingredientCost - t.expenses - t.interestAccrued,
-      rent: t.rent, wages: t.wages, hiringFees: t.hiringFees, capitalSpending: t.capitalSpending,
-      loanPrincipalPaid: t.loanPrincipalPaid, loanInterestPaid: t.loanInterestPaid, interestAccrued: t.interestAccrued,
-      loanPaid: t.loanPrincipalPaid + t.loanInterestPaid, loanBalance: s.loan.balance,
-      loanInterestDue: s.loan.interestDue, loanPrincipalArrears: s.loan.principalArrears, sizeId: s.shop.sizeId,
-      cash: s.cash,
-      startCash: t.startCash,
-      cashChange: s.cash - t.startCash,
-      debt: s.debt,
-      procurement: t.procurement,
-      purchaseBudget: s.purchaseBudget,
-      purchaseSpent: s.purchaseSpent,
-      served: t.served,
-      paid: t.paid,
-      lost: t.lost,
-      waste: t.waste,
-      cleaned: t.cleaned,
-      rating: t.ratingCount ? t.ratingTotal / t.ratingCount : 0,
-      reputation: s.reputation,
-      inventory: clone(s.inventory),
-      pendingDelivery: clone(s.pendingDelivery),
-    };
+    if (s.hand) { const c = s.customers.find(c => c.status === 'ordered' && this._dishMatches(s.hand, c)); if (c) return this.serve(c.id); return this.discardHand(); }
+    const paying = s.customers.find(c => c.status === 'paying'); if (paying) return this.checkout(paying.id);
+    const ready = Object.entries(s.jobs).find(([, job]) => job?.ready); if (ready) return this.collectDish(ready[0]);
+    const waiting = s.customers.find(c => c.status === 'waiting'); if (waiting) return this.takeOrder(waiting.id);
+    const order = s.customers.find(c => c.status === 'ordered' && !this._hasDishFor(c) && !s.jobs[MENUS.get(c.menuId).station]);
+    if (order) return this.availableServings(order.menuId) >= order.quantity ? this.startCooking(order.menuId, order.quantity, order.id) : this.declineOrder(order.id);
+    if (s.dirtyTables.length) return this.cleanTable(s.dirtyTables[0]);
+    return null;
   }
-
-  _refreshHistory() {
-    const s = this.state;
-    if (s.phase === 'closed' && s.history.at(-1)?.day === s.day) s.history[s.history.length - 1] = this.getSummary();
+  simulateDay() {
+    if (this.state.phase !== 'prep') return result(false, '自動営業は準備中に選べます。');
+    const opened = this.openDay(); if (!opened.ok) return opened;
+    let ownerTimer = 0;
+    // The same timed jobs, stock lots, guests, patience and checkout actions are used.
+    // This only supplies the owner's ordinary actions; it never credits synthetic sales.
+    for (let elapsed = 0; elapsed < 1400; elapsed++) {
+      this.tick(1); ownerTimer += 1;
+      const cadence = 4.5 - this.state.skills.service * 0.018;
+      if (ownerTimer >= cadence) { ownerTimer -= cadence; this._autoOwnerStep(); }
+      if (this.state.phase === 'closing' && !this.state.customers.some(c => c.status !== 'leaving') && !this.state.hand && !Object.values(this.state.jobs).some(Boolean)) break;
+    }
+    const closed = this.closeDay();
+    return result(closed.ok, 'この日の注文・調理・配膳・会計を同じ接客エンジンで自動計算しました。', { summary: closed.summary });
   }
 }
