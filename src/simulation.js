@@ -1,4 +1,4 @@
-/** Deterministic v3 café operations and yen-based, tax-inclusive management accounts.
+/** Deterministic v4 café operations and yen-based, tax-inclusive management accounts.
  * Customer demand coefficients are scenarios, not measured population averages.
  * Inventory purchases, consumed stock, accrued expenses and cash payments are separate.
  */
@@ -9,8 +9,10 @@ import {
   INITIAL_OPERATING_MODEL, calculateMenuEconomics, calculateDemand, quoteOpening,
 } from './economy-data.js';
 export * from './economy-data.js';
+import { getCraftSteps } from './craft-profiles.js';
 
-const MENUS = new Map(MENU.map(m => [m.id, m]));
+const LEGACY_MENU_IDS = ['coffee', 'latte', 'matcha', 'toast', 'sandwich', 'cake'];
+const LEGACY_INGREDIENT_IDS = ['beans', 'milk', 'matcha', 'bread', 'butter', 'eggs', 'greens', 'cake'];
 const NAMES = ['アオイ', 'ハル', 'ミナ', 'ソウタ', 'ナギ', 'ユイ', 'レイ', 'ヒナ', 'コウ', 'サキ', 'リツ', 'カエデ'];
 const START_DATE = INITIAL_OPERATING_MODEL.date;
 const DAY_MS = 86400000;
@@ -38,6 +40,72 @@ const monthEnd = date => `${monthKey(date)}-${String(daysInMonth(date)).padStart
 const dailyAccrual = (amount, date) => Math.floor(amount * dayOfMonth(date) / daysInMonth(date)) - Math.floor(amount * (dayOfMonth(date) - 1) / daysInMonth(date));
 const stockValue = lots => lots.reduce((sum, lot) => sum + lot.quantity * lot.unitCost, 0);
 const validDate = str => typeof str === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(str) && Number.isFinite(dateValue(str)) && new Date(dateValue(str)).toISOString().slice(0, 10) === str;
+const validMenuName = value => typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 32 && !/[<>\u0000-\u001f\u007f]/.test(value);
+const menuSettings = m => ({ price: m.basePrice, enabled: !!m.initiallyUnlocked, unlocked: !!m.initiallyUnlocked,
+  development: m.initiallyUnlocked ? 100 : 0, recipeLevel: m.initiallyUnlocked ? INITIAL_OPERATING_MODEL.recipeLevel : 25, salesCount: 0 });
+
+/** Dynamic recipes derive from known definitions; arbitrary ingredient or price anchors are never imported. */
+function buildMenuMap(s) {
+  const map = new Map(MENU.map(m => [m.id, { ...m, type: 'single', custom: false }]));
+  if (!Array.isArray(s.customMenus) || s.customMenus.length > 40 || !validInteger(s.nextCustomMenuId, 1, 100000)) throw new Error('追加メニューの形式が正しくありません。');
+  const defs = new Map();
+  for (const d of s.customMenus) {
+    if (!isRecord(d) || !/^(custom|set)-[1-9]\d*$/.test(d.id) || Number(d.id.split('-')[1]) >= s.nextCustomMenuId || defs.has(d.id) || !validMenuName(d.name) || !['single', 'set'].includes(d.type)) throw new Error('追加メニューの形式が正しくありません。');
+    if ((d.type === 'set') !== d.id.startsWith('set-')) throw new Error('追加メニューの種類が正しくありません。');
+    defs.set(d.id, d);
+  }
+  const visiting = new Set();
+  const resolve = id => {
+    if (map.has(id)) return map.get(id);
+    const d = defs.get(id); if (!d || visiting.has(id)) throw new Error('メニューの参照が正しくありません。');
+    visiting.add(id); let m;
+    if (d.type === 'single') {
+      const base = resolve(d.baseMenuId);
+      if (base.type === 'set') throw new Error('セットを単品の基礎にはできません。');
+      m = { ...base, id: d.id, name: d.name.trim(), custom: true, baseMenuId: d.baseMenuId, initiallyUnlocked: true,
+        description: `${base.name}をもとにした、お店のオリジナル商品。` };
+    } else {
+      if (!Array.isArray(d.components) || d.components.length < 2 || d.components.length > 3 || new Set(d.components.map(c => c?.menuId)).size !== d.components.length) throw new Error('セットの構成が正しくありません。');
+      const parts = d.components.map(c => {
+        if (!isRecord(c) || !validInteger(c.quantity, 1, 2)) throw new Error('セットの数量が正しくありません。');
+        const item = resolve(c.menuId); if (item.type === 'set') throw new Error('セット同士は組み合わせられません。');
+        return { item, quantity: c.quantity };
+      });
+      if (parts.reduce((n, c) => n + c.quantity, 0) > 4) throw new Error('セットは1人分4点までです。');
+      const recipe = {};
+      for (const { item, quantity } of parts) for (const [key, n] of Object.entries(item.recipe)) recipe[key] = (recipe[key] || 0) + n * quantity;
+      m = { id: d.id, name: d.name.trim(), type: 'set', custom: true, components: clone(d.components), recipe,
+        basePrice: parts.reduce((n, c) => n + c.item.basePrice * c.quantity, 0), station: 'kitchen', category: 'kitchen',
+        duration: parts.reduce((n, c) => n + c.item.duration * c.quantity, 0), color: '#ba8052', icon: 'set', craftProfile: null,
+        initiallyUnlocked: true, developmentCost: 0, sourceIds: [],
+        description: parts.map(c => `${c.item.name} ×${c.quantity}`).join(' ＋ '), assumption: '構成品の原価と品質を合算し、セット価格で販売します。' };
+    }
+    visiting.delete(id); map.set(id, m); return m;
+  };
+  for (const id of defs.keys()) resolve(id);
+  return map;
+}
+
+function migrateV3(value) {
+  if (!isRecord(value)) throw new Error('v3セーブの形式が正しくありません。');
+  const s = clone(value);
+  if (!isRecord(s.menu) || Object.keys(s.menu).length !== LEGACY_MENU_IDS.length || LEGACY_MENU_IDS.some(id => !has(s.menu, id))) throw new Error('v3メニューの形式が正しくありません。');
+  for (const key of ['inventory', 'pendingDelivery', 'lastDelivery']) {
+    if (!isRecord(s[key]) || Object.keys(s[key]).length !== LEGACY_INGREDIENT_IDS.length || LEGACY_INGREDIENT_IDS.some(id => !has(s[key], id))) throw new Error('v3在庫の形式が正しくありません。');
+    s[key] = { ...zeroStock(), ...s[key] };
+  }
+  for (const m of MENU) if (!has(s.menu, m.id)) s.menu[m.id] = menuSettings(m);
+  s.customMenus = []; s.nextCustomMenuId = 1; s.craftPractice = null; s.lastCraftResult = null;
+  s.craftStats = { completed: 0, practice: 0, totalScore: 0, lastScore: 0 };
+  return s;
+}
+
+function validCraft(craft, menu, complete = false) {
+  if (!isRecord(craft) || craft.profileId !== menu.craftProfile || !Array.isArray(craft.results)) return false;
+  const steps = getCraftSteps(craft.profileId);
+  if (!steps.length || !validInteger(craft.stepIndex, 0, steps.length) || craft.results.length !== craft.stepIndex || complete !== (craft.stepIndex === steps.length)) return false;
+  return craft.results.every((r, i) => isRecord(r) && r.stepId === steps[i].id && validNumber(r.score, 0, 100));
+}
 
 function dayTotals(s) {
   return { ...counters(), startCash: s.cash, startDebt: s.debt, startLoanBalance: s.loan.balance,
@@ -63,6 +131,8 @@ function initialState(input) {
     ownerDraw: DEFAULT_OWNER_DRAW, reputation: INITIAL_OPERATING_MODEL.reputation,
     menu: Object.fromEntries(MENU.map(m => [m.id, { price: m.basePrice, enabled: m.initiallyUnlocked,
       unlocked: m.initiallyUnlocked, development: m.initiallyUnlocked ? 100 : 0, recipeLevel: m.initiallyUnlocked ? INITIAL_OPERATING_MODEL.recipeLevel : 25, salesCount: 0 }])),
+    customMenus: [], nextCustomMenuId: 1, craftPractice: null, lastCraftResult: null,
+    craftStats: { completed: 0, practice: 0, totalScore: 0, lastScore: 0 },
     skills: { coffee: INITIAL_OPERATING_MODEL.skill, kitchen: INITIAL_OPERATING_MODEL.skill, service: INITIAL_OPERATING_MODEL.skill }, afterHoursMinutes: 120,
     marketing: { awareness: INITIAL_OPERATING_MODEL.awareness, followers: 35, dailyBudget: 0, monthSpent: 0, posts: 0,
       lastPostDay: 0, postsToday: 0, reach: 0, inquiries: 0, attributedVisits: 0, todayBoost: 0 },
@@ -86,7 +156,7 @@ function initialState(input) {
   return s;
 }
 
-/** A v3 save is a complete accounting state. No old save is silently re-financed. */
+/** A v4 save is a complete accounting state; v3 migration adds only empty catalog/craft fields. */
 function validateState(s) {
   const fail = () => { throw new Error('セーブデータの形式または会計の整合性が正しくありません。'); };
   if (!isRecord(s) || !['prep', 'open', 'closing', 'closed'].includes(s.phase)) fail();
@@ -144,11 +214,16 @@ function validateState(s) {
   for (const role of ROLES) if (!validInteger(staff.hired[role], 0, 2) || !validInteger(staff.shift[role], 0, 2) || ![4, 6, 8].includes(staff.hours[role]) || ![4, 6, 8].includes(staff.shiftHours[role]) || !validNumber(staff.timers[role], 0, 100) || !Array.isArray(staff.lastActions[role]) || staff.lastActions[role].length > 6) fail();
   if (ROLES.reduce((a, r) => a + staff.hired[r], 0) > SHOP_SIZES[s.shop.sizeId].maxStaff || (['open', 'closing'].includes(s.phase) && ROLES.some(r => staff.hired[r] !== staff.shift[r] || staff.hours[r] !== staff.shiftHours[r]))) fail();
   if (!validNumber(s.reputation, 0, 5) || !isRecord(s.skills) || ['coffee', 'kitchen', 'service'].some(k => !validNumber(s.skills[k], 0, 100)) || !validInteger(s.afterHoursMinutes, 0, 120) || !validInteger(s.ownerDraw, 0, 1000000)) fail();
-  if (!isRecord(s.menu) || Object.keys(s.menu).length !== MENU.length) fail();
-  for (const m of MENU) {
+  let menus; try { menus = buildMenuMap(s); } catch { fail(); }
+  if (!isRecord(s.menu) || Object.keys(s.menu).length !== menus.size) fail();
+  for (const m of menus.values()) {
     const state = s.menu[m.id];
-    if (!isRecord(state) || !validInteger(state.price, 100, 5000) || typeof state.enabled !== 'boolean' || typeof state.unlocked !== 'boolean' || (state.enabled && !state.unlocked) || !validNumber(state.development, 0, 100) || state.unlocked !== (state.development === 100) || !validNumber(state.recipeLevel, 0, 100) || !validInteger(state.salesCount)) fail();
+    if (!isRecord(state) || !validInteger(state.price, 100, m.type === 'set' ? 20000 : 5000) || typeof state.enabled !== 'boolean' || typeof state.unlocked !== 'boolean' || (state.enabled && !state.unlocked) || !validNumber(state.development, 0, 100) || state.unlocked !== (state.development === 100) || !validNumber(state.recipeLevel, 0, 100) || !validInteger(state.salesCount)) fail();
   }
+  if (!isRecord(s.craftStats) || !validInteger(s.craftStats.completed, 0, 1000000) || !validInteger(s.craftStats.practice, 0, 1000000) || !validNumber(s.craftStats.totalScore, 0, 100000000) || !validNumber(s.craftStats.lastScore, 0, 100)) fail();
+  if (s.lastCraftResult !== null && (!isRecord(s.lastCraftResult) || !menus.has(s.lastCraftResult.menuId) || !validNumber(s.lastCraftResult.score, 0, 100) || !validNumber(s.lastCraftResult.quality, 0, 100))) fail();
+  const practice = s.craftPractice;
+  if (practice !== null && (!isRecord(practice) || s.phase !== 'closed' || !menus.has(practice.menuId) || menus.get(practice.menuId).type === 'set' || practice.quantity !== 1 || !validInteger(practice.cost) || !validNumber(practice.baseQuality, 0, 100) || !validCraft(practice.craft, menus.get(practice.menuId), false))) fail();
   const marketing = s.marketing;
   if (!isRecord(marketing) || !validNumber(marketing.awareness, 0, 1) || !validInteger(marketing.dailyBudget, 0, 20000) || !validInteger(marketing.monthSpent, 0, 300000) || marketing.monthSpent !== s.months[monthKey(s.date)].advertising || !validNumber(marketing.todayBoost, 0, 1)) fail();
   for (const k of ['followers', 'posts', 'lastPostDay', 'postsToday', 'reach', 'inquiries', 'attributedVisits']) if (!validInteger(marketing[k])) fail();
@@ -166,21 +241,50 @@ function validateState(s) {
   if (!Array.isArray(s.dirtyTables) || new Set(s.dirtyTables).size !== s.dirtyTables.length || s.dirtyTables.some(id => !tableIds.includes(id))) fail();
   if (!Array.isArray(s.customers) || s.customers.length > 24) fail();
   const ids = new Set(), occupied = new Set();
+  const validDish = d => isRecord(d) && menus.has(d.menuId) && validInteger(d.quantity, 1, 8) && validInteger(d.cost) && validNumber(d.quality, 0, 100) && (d.customerId === null || /^c[1-9]\d*$/.test(d.customerId));
+  const required = c => {
+    const m = menus.get(c.menuId);
+    return (m.type === 'set' ? m.components : [{ menuId: c.menuId, quantity: 1 }]).map((p, i) => ({ preparationId: `${c.id}:${i}`, menuId: p.menuId, quantity: p.quantity * c.quantity }));
+  };
+  const preparedIds = new Set();
   for (const c of s.customers) {
-    if (!isRecord(c) || !/^c[1-9]\d*$/.test(c.id) || ids.has(c.id) || !validInteger(Number(c.id.slice(1)), 1, s.nextCustomerId - 1) || !tableIds.includes(c.table) || !MENUS.has(c.menuId) || !['arriving', 'waiting', 'ordered', 'eating', 'paying', 'leaving'].includes(c.status)) fail();
-    if (!validInteger(c.quantity, 1, 4) || c.partySize !== c.quantity || !validInteger(c.unitPrice, 100, 5000) || c.amount !== c.unitPrice * c.quantity || typeof c.name !== 'string' || c.name.length > 40 || /[<>]/.test(c.name)) fail();
+    if (!isRecord(c) || !/^c[1-9]\d*$/.test(c.id) || ids.has(c.id) || !validInteger(Number(c.id.slice(1)), 1, s.nextCustomerId - 1) || !tableIds.includes(c.table) || !menus.has(c.menuId) || !['arriving', 'waiting', 'ordered', 'eating', 'paying', 'leaving'].includes(c.status)) fail();
+    if (!validInteger(c.quantity, 1, 4) || c.partySize !== c.quantity || !validInteger(c.unitPrice, 100, menus.get(c.menuId).type === 'set' ? 20000 : 5000) || c.amount !== c.unitPrice * c.quantity || typeof c.name !== 'string' || c.name.length > 40 || /[<>]/.test(c.name)) fail();
     for (const k of ['waitRemaining', 'waitTotal', 'arrivalRemaining', 'eatRemaining', 'leaveRemaining', 'timeWaited']) if (!validNumber(c[k], 0, 10000)) fail();
     if (!validNumber(c.rating, 0, 5) || !validNumber(c.quality, 0, 100) || !validInteger(c.style, 0, 5)) fail();
     if (c.status !== 'leaving') { if (occupied.has(c.table) || s.dirtyTables.includes(c.table)) fail(); occupied.add(c.table); }
+    if (c.preparedDishes !== undefined) {
+      if (!Array.isArray(c.preparedDishes) || c.preparedDishes.length > 3 || (menus.get(c.menuId).type !== 'set' && c.preparedDishes.length)) fail();
+      for (const d of c.preparedDishes) {
+        if (!validDish(d) || d.customerId !== c.id || preparedIds.has(d.preparationId) || !required(c).some(p => p.preparationId === d.preparationId && p.menuId === d.menuId && p.quantity === d.quantity)) fail();
+        preparedIds.add(d.preparationId);
+      }
+    }
     ids.add(c.id);
   }
-  const validDish = d => isRecord(d) && MENUS.has(d.menuId) && validInteger(d.quantity, 1, 4) && validInteger(d.cost) && validNumber(d.quality, 0, 100) && (d.customerId === null || /^c[1-9]\d*$/.test(d.customerId));
   if (!isRecord(s.jobs) || Object.keys(s.jobs).length !== 2) fail();
   for (const station of ['coffee', 'kitchen']) {
     const j = s.jobs[station];
-    if (j !== null && (!validDish(j) || MENUS.get(j.menuId).station !== station || !validNumber(j.total, 0.5, 100) || !validNumber(j.remaining, 0, j.total) || typeof j.ready !== 'boolean' || j.ready !== (j.remaining === 0))) fail();
+    if (j === null) continue;
+    if (!validDish(j) || menus.get(j.menuId).type === 'set' || menus.get(j.menuId).station !== station || !validNumber(j.total, 0.5, 400) || !validNumber(j.remaining, 0, j.total) || typeof j.ready !== 'boolean' || j.ready !== (j.remaining === 0) || (j.mode !== undefined && !['auto', 'manual'].includes(j.mode))) fail();
+    if (j.mode === 'manual' && (!validNumber(j.baseQuality, 0, 100) || !validCraft(j.craft, menus.get(j.menuId), j.ready))) fail();
+    if (j.preparationId != null) {
+      const c = s.customers.find(c => c.id === j.customerId);
+      if (!c || c.status !== 'ordered' || preparedIds.has(j.preparationId) || !required(c).some(p => p.preparationId === j.preparationId && p.menuId === j.menuId && p.quantity === j.quantity)) fail();
+      preparedIds.add(j.preparationId);
+    }
   }
-  if (s.hand !== null && !validDish(s.hand)) fail();
+  if (s.hand !== null) {
+    if (!validDish(s.hand) || s.hand.quantity > 4) fail();
+    if (menus.get(s.hand.menuId).type === 'set') {
+      const c = s.customers.find(c => c.id === s.hand.customerId);
+      if (!c || c.menuId !== s.hand.menuId || !Array.isArray(s.hand.items) || s.hand.items.length !== required(c).length || s.hand.cost !== s.hand.items.reduce((n, d) => n + d.cost, 0)) fail();
+      for (const d of s.hand.items) {
+        if (!validDish(d) || preparedIds.has(d.preparationId) || !required(c).some(p => p.preparationId === d.preparationId && p.menuId === d.menuId && p.quantity === d.quantity)) fail();
+        preparedIds.add(d.preparationId);
+      }
+    }
+  }
   if (['prep', 'closed'].includes(s.phase) && (s.customers.length || s.hand || s.jobs.coffee || s.jobs.kitchen)) fail();
   if (!Array.isArray(s.history) || s.history.length > 90) fail();
   for (const h of s.history) {
@@ -191,14 +295,61 @@ function validateState(s) {
 
 export class CafeSimulation {
   constructor(saved = null, openingPlan = DEFAULT_OPENING_PLAN) {
-    if (saved === null || saved === undefined || saved === '') { this.state = initialState(openingPlan); return; }
+    if (saved === null || saved === undefined || saved === '') { this.state = initialState(openingPlan); this._menus = buildMenuMap(this.state); return; }
     let envelope;
     try { envelope = typeof saved === 'string' ? JSON.parse(saved) : clone(saved); }
     catch { throw new Error('セーブデータを読み込めませんでした。'); }
-    if (!isRecord(envelope) || envelope.version !== SAVE_VERSION) throw new Error('この経営モデルはv3専用です。旧データは元の形式で保管してください。');
-    this.state = validateState(envelope.state);
+    if (!isRecord(envelope) || ![3, SAVE_VERSION].includes(envelope.version)) throw new Error('この経営モデルはv4です。v3は引き継げます。旧v1/v2は元の形式で保管してください。');
+    this.state = validateState(envelope.version === 3 ? migrateV3(envelope.state) : envelope.state);
+    this._menus = buildMenuMap(this.state);
   }
   serialize() { return JSON.stringify({ version: SAVE_VERSION, state: this.state }); }
+  getMenu(id) { return this._menus.get(id) || null; }
+  getMenuCatalog() { return [...this._menus.values()]; }
+  _menuNameAvailable(name, exceptId = null) { return validMenuName(name) && !this.getMenuCatalog().some(m => m.id !== exceptId && m.name === name.trim()); }
+  createCustomMenu({ name, baseMenuId, price } = {}) {
+    const s = this.state, base = this.getMenu(baseMenuId);
+    if (!this._canManage()) return result(false, '商品の追加は開店前か閉店後に行えます。');
+    if (s.customMenus.length >= 40) return result(false, 'オリジナル商品とセットは合計40件までです。');
+    if (!this._menuNameAvailable(name)) return result(false, '商品名を重複しない1〜32文字で入力してください。');
+    if (!base || base.type === 'set' || !s.menu[baseMenuId].unlocked) return result(false, '開発済みの単品をベースに選んでください。');
+    if (!validInteger(price, 100, 5000)) return result(false, '単品価格を100〜5,000円で入力してください。');
+    const id = `custom-${s.nextCustomMenuId++}`;
+    s.customMenus.push({ id, type: 'single', name: name.trim(), baseMenuId });
+    this._menus = buildMenuMap(s);
+    s.menu[id] = { ...clone(s.menu[baseMenuId]), price, enabled: true, salesCount: 0 };
+    this._refresh(); return result(true, `${name.trim()}をメニューに追加しました。`, { id, menu: this.getMenu(id) });
+  }
+  _setDefinition(input, id) {
+    if (!isRecord(input) || !this._menuNameAvailable(input.name, id) || !validInteger(input.price, 100, 20000)) return result(false, '重複しない1〜32文字の商品名と100〜20,000円のセット価格を入力してください。');
+    if (!Array.isArray(input.components) || input.components.length < 2 || input.components.length > 3) return result(false, 'セットは2〜3種類の単品を組み合わせてください。');
+    if (new Set(input.components.map(c => c?.menuId)).size !== input.components.length || input.components.some(c => !isRecord(c) || !validInteger(c.quantity, 1, 2) || !this.getMenu(c.menuId) || this.getMenu(c.menuId).type === 'set' || !this.state.menu[c.menuId].unlocked) || input.components.reduce((n, c) => n + c.quantity, 0) > 4) return result(false, '開発済みの異なる単品を各1〜2点、1セット合計4点まで選んでください。');
+    return result(true, '', { definition: { id, type: 'set', name: input.name.trim(), components: input.components.map(c => ({ menuId: c.menuId, quantity: c.quantity })) }, price: input.price });
+  }
+  createSetMenu(input) {
+    const s = this.state;
+    if (!this._canManage()) return result(false, 'セットの追加は開店前か閉店後に行えます。');
+    if (s.customMenus.length >= 40) return result(false, 'オリジナル商品とセットは合計40件までです。');
+    const id = `set-${s.nextCustomMenuId}`, checked = this._setDefinition(input, id); if (!checked.ok) return checked;
+    s.nextCustomMenuId++; s.customMenus.push(checked.definition); this._menus = buildMenuMap(s);
+    s.menu[id] = { price: checked.price, enabled: true, unlocked: true, development: 100, recipeLevel: 45, salesCount: 0 };
+    this._refresh(); return result(true, `${checked.definition.name}をセット商品に追加しました。`, { id, menu: this.getMenu(id) });
+  }
+  updateSetMenu(id, input) {
+    const s = this.state, index = s.customMenus.findIndex(m => m.id === id && m.type === 'set');
+    if (!this._canManage() || index < 0) return result(false, '開店前か閉店後に作成済みセットを編集できます。');
+    const checked = this._setDefinition(input, id); if (!checked.ok) return checked;
+    s.customMenus[index] = checked.definition; s.menu[id].price = checked.price; this._menus = buildMenuMap(s); this._refresh();
+    return result(true, 'セットの構成と価格を更新しました。', { id, menu: this.getMenu(id) });
+  }
+  removeCustomMenu(id) {
+    const s = this.state, item = this.getMenu(id);
+    if (!this._canManage() || !item?.custom) return result(false, '開店前か閉店後に追加した商品だけを削除できます。');
+    if (s.craftPractice?.menuId === id || s.customMenus.some(m => m.baseMenuId === id || m.components?.some(c => c.menuId === id))) return result(false, '練習中、または他の商品・セットが参照しているため削除できません。');
+    s.customMenus = s.customMenus.filter(m => m.id !== id); delete s.menu[id];
+    if (s.lastCraftResult?.menuId === id) s.lastCraftResult = null;
+    this._menus = buildMenuMap(s); this._refresh(); return result(true, `${item.name}をメニューから削除しました。`);
+  }
   _random() { this.state.seed = (Math.imul(this.state.seed, 1664525) + 1013904223) >>> 0; return this.state.seed / 4294967296; }
   _canManage() { return ['prep', 'closed'].includes(this.state.phase); }
   _month() { return this.state.months[monthKey(this.state.date)]; }
@@ -229,7 +380,7 @@ export class CafeSimulation {
     const monthlyFixed = fixed.rent + fixed.utilities + fixed.other;
     const dailyExpense = dailyAccrual(monthlyFixed, s.date), estimatedInterest = Math.round(s.loan.balance * s.loan.annualRate / 365);
     const monthlyPayment = s.loan.balance ? s.loan.monthlyPayment : s.loan.interestDue;
-    const enabled = MENU.filter(m => s.menu[m.id].enabled).map(m => this.getMenuDetails(m.id));
+    const enabled = this.getMenuCatalog().filter(m => s.menu[m.id].enabled).map(m => this.getMenuDetails(m.id));
     const contribution = enabled.length ? enabled.reduce((n, m) => n + m.margin, 0) / enabled.length : 1;
     return { sizeId: s.shop.sizeId, shop, location: LOCATIONS[s.shop.locationId], tableCount: shop.tableIds.length, seats: shop.seats,
       staffCount: ROLES.reduce((n, r) => n + s.staff.hired[r], 0), maxStaff: shop.maxStaff,
@@ -389,8 +540,20 @@ export class CafeSimulation {
     return values.reduce((a, b) => a + b, 0) / values.length;
   }
   getMenuDetails(id) {
-    const m = MENUS.get(id); if (!m) return null;
+    const m = this.getMenu(id); if (!m) return null;
     const s = this.state, current = s.menu[id], equipment = EQUIPMENT_CATALOG[m.station][s.shop.equipment[m.station]];
+    if (m.type === 'set') {
+      const parts = m.components.map(c => ({ ...c, details: this.getMenuDetails(c.menuId) }));
+      const units = parts.reduce((n, p) => n + p.quantity, 0);
+      const quality = parts.reduce((n, p) => n + p.details.quality * p.quantity, 0) / units;
+      const ingredientCost = parts.reduce((n, p) => n + p.details.ingredientCost * p.quantity, 0);
+      const fairPrice = parts.reduce((n, p) => n + p.details.fairPrice * p.quantity, 0);
+      const acceptance = current.enabled && current.unlocked ? clamp(1 / (1 + Math.exp((current.price / Math.max(1, fairPrice) - 1.2) * 5)), 0.01, 0.99) : 0;
+      return { ...m, ...clone(current), quality: Math.round(quality * 10) / 10, ingredientCost, margin: current.price - ingredientCost,
+        marginRate: (current.price - ingredientCost) / current.price, fairPrice, acceptance, availableServings: this.availableServings(id),
+        developmentCost: 0, developmentMaterials: {}, canDevelop: false, componentDetails: parts,
+        note: '構成する単品をそれぞれ調理します。全品がそろうまでセットは配膳できません。' };
+    }
     const economics = calculateMenuEconomics({ basePrice: m.basePrice, price: current.price, skill: s.skills[m.category],
       recipeLevel: current.recipeLevel, freshness: this._freshness(m), equipmentBonus: equipment.qualityBonus,
       priceTolerance: LOCATIONS[s.shop.locationId].priceTolerance });
@@ -409,13 +572,13 @@ export class CafeSimulation {
   }
   setMenuPrice(id, price) {
     if (!this._canManage()) return result(false, '販売価格は準備中か閉店後に設定できます。');
-    if (!MENUS.has(id) || !validInteger(price, 100, 5000)) return result(false, '価格を100〜5,000円の整数で設定してください。');
-    this.state.menu[id].price = price; this._refresh(); return result(true, `${MENUS.get(id).name}を${yen(price)}円に設定しました。`);
+    if (!this._menus.has(id) || !validInteger(price, 100, this.getMenu(id).type === 'set' ? 20000 : 5000)) return result(false, '単品100〜5,000円、セット100〜20,000円の整数で設定してください。');
+    this.state.menu[id].price = price; this._refresh(); return result(true, `${this.getMenu(id).name}を${yen(price)}円に設定しました。`);
   }
   setMenuEnabled(id, enabled) {
     if (!this._canManage()) return result(false, '販売メニューは準備中か閉店後に変更できます。');
-    if (!MENUS.has(id) || typeof enabled !== 'boolean' || (enabled && !this.state.menu[id].unlocked)) return result(false, '未開発の商品は販売できません。');
-    this.state.menu[id].enabled = enabled; this._refresh(); return result(true, `${MENUS.get(id).name}を${enabled ? '販売' : '休止'}にしました。`);
+    if (!this._menus.has(id) || typeof enabled !== 'boolean' || (enabled && !this.state.menu[id].unlocked)) return result(false, '未開発の商品は販売できません。');
+    this.state.menu[id].enabled = enabled; this._refresh(); return result(true, `${this.getMenu(id).name}を${enabled ? '販売' : '休止'}にしました。`);
   }
   _gainSkill(category, amount) { this.state.skills[category] = clamp(this.state.skills[category] + amount * (1 - this.state.skills[category] / 105), 0, 100); }
   _recipeAvailable(recipe) { return Object.entries(recipe).every(([id, n]) => this.state.inventory[id] >= n); }
@@ -444,9 +607,10 @@ export class CafeSimulation {
     return result(true, `30分練習しました。技能 +${(s.skills[category] - before).toFixed(1)}、材料原価${yen(cost)}円。`, { cost, gain: s.skills[category] - before });
   }
   developMenu(id) {
-    const s = this.state, m = MENUS.get(id);
+    const s = this.state, m = this.getMenu(id);
     if (s.phase !== 'closed') return result(false, 'メニュー開発は閉店後に行えます。');
     if (!m || s.afterHoursMinutes < 60) return result(false, '開発には閉店後の持ち時間が60分必要です。');
+    if (m.type === 'set') return result(false, 'セットの品質は構成する単品の練習・改良で育てます。');
     if (s.menu[id].recipeLevel >= 100) return result(false, 'このレシピは完成度の上限です。');
     const recipe = Object.fromEntries(Object.entries(m.recipe).map(([key, n]) => [key, n * 2]));
     if (!this._recipeAvailable(recipe) || s.cash < m.developmentCost) return result(false, '試作2食分の材料と開発費を用意してください。');
@@ -484,7 +648,7 @@ export class CafeSimulation {
   getDemandForecast() {
     const s = this.state, location = LOCATIONS[s.shop.locationId], shop = SHOP_SIZES[s.shop.sizeId];
     const weekday = new Date(`${s.date}T00:00:00Z`).getUTCDay();
-    const enabled = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked).map(m => this.getMenuDetails(m.id));
+    const enabled = this.getMenuCatalog().filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked).map(m => this.getMenuDetails(m.id));
     const avg = key => enabled.length ? enabled.reduce((sum, m) => sum + m[key], 0) / enabled.length : 0;
     const acceptance = avg('acceptance');
     const demand = calculateDemand({ baseDailyCustomers: location.baseDailyCustomers, weekdayFactor: location.weekdayFactors[weekday],
@@ -563,7 +727,7 @@ export class CafeSimulation {
     this._refresh(); return result(true, `${yen(q.totalCost)}円を前払いして発注しました。未納の食材はまだ使えません。`, q);
   }
   suggestMonthlyOrder() {
-    const s = this.state, forecast = this.getDemandForecast(), enabled = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
+    const s = this.state, forecast = this.getDemandForecast(), enabled = this.getMenuCatalog().filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
     const days = Math.max(1, daysInMonth(s.date) - dayOfMonth(s.date));
     const recent = s.history.filter(day => !day.restDay && day.openDays).slice(-7);
     const actualDaily = recent.length ? recent.reduce((sum, day) => sum + day.paid, 0) / recent.length : forecast.expected;
@@ -603,10 +767,10 @@ export class CafeSimulation {
     s.stockLots = s.stockLots.filter(l => l.expiresDate > s.date);
   }
   availableServings(menuId) {
-    const m = MENUS.get(menuId); return m ? Math.min(...Object.entries(m.recipe).map(([id, amount]) => Math.floor(this.state.inventory[id] / amount))) : 0;
+    const m = this.getMenu(menuId); return m ? Math.min(...Object.entries(m.recipe).map(([id, amount]) => Math.floor(this.state.inventory[id] / amount))) : 0;
   }
   getRecoveryStatus() {
-    const s = this.state, menus = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
+    const s = this.state, menus = this.getMenuCatalog().filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
     const tomorrow = Object.fromEntries(Object.keys(INGREDIENTS).map(id => [id, s.inventory[id] + s.deliveries.filter(d => d.ingredientId === id && d.date <= addDays(s.date, 1)).reduce((n, d) => n + d.quantity, 0)]));
     const canSellNow = menus.some(m => this.availableServings(m.id) > 0), canSellTomorrow = menus.some(m => Object.entries(m.recipe).every(([id, n]) => tomorrow[id] >= n));
     const minimumRestockCost = menus.length ? Math.min(...menus.map(m => Object.entries(m.recipe).reduce((sum, [id, n]) => sum + Math.ceil(Math.max(0, n - tomorrow[id]) / INGREDIENTS[id].pack) * INGREDIENTS[id].pack * Math.ceil(INGREDIENTS[id].cost * 1.15), 1500))) : 0;
@@ -635,16 +799,28 @@ export class CafeSimulation {
         customer = s.customers.find(c => c.status === 'paying');
         if (customer) { action = 'checkout'; detail = this.checkout(customer.id); }
         if (!detail) {
+          customer = s.customers.find(c => c.status === 'ordered' && this._stagedSetDish(c));
+          if (customer) { action = 'serve'; detail = this._serveDish(customer, this._stagedSetDish(customer)); if (detail.ok) customer.preparedDishes = []; }
+        }
+        if (!detail) {
+          const readyPart = Object.entries(s.jobs).find(([, j]) => j?.ready && s.customers.some(c => c.id === j.customerId && c.status === 'ordered' && this.getMenu(c.menuId).type === 'set'));
+          if (readyPart) { station = readyPart[0]; customer = this._stageSetPart(station); action = 'serve';
+            const assembled = this._stagedSetDish(customer);
+            if (assembled) { detail = this._serveDish(customer, assembled); if (detail.ok) customer.preparedDishes = []; }
+            else detail = result(true, 'セットの構成品をまとめ台へ置きました。', { staged: true });
+          }
+        }
+        if (!detail) {
           customer = s.customers.find(c => c.status === 'ordered' && Object.values(s.jobs).some(j => j?.ready && this._dishMatches(j, c)));
-          if (customer) { station = MENUS.get(customer.menuId).station; action = 'serve'; detail = this._serveDish(customer, s.jobs[station]); if (detail.ok) s.jobs[station] = null; }
+          if (customer) { station = this.getMenu(customer.menuId).station; action = 'serve'; detail = this._serveDish(customer, s.jobs[station]); if (detail.ok) s.jobs[station] = null; }
         }
         if (!detail) { customer = s.customers.find(c => c.status === 'waiting'); if (customer) { action = 'order'; detail = this.takeOrder(customer.id); } }
         if (!detail && s.dirtyTables.length) { const tableId = s.dirtyTables[0]; action = 'clean'; customer = { table: tableId }; detail = this.cleanTable(tableId); }
       } else {
-        customer = s.customers.find(c => c.status === 'ordered' && !s.jobs[MENUS.get(c.menuId).station] && !this._hasDishFor(c) && this.availableServings(c.menuId) >= c.quantity);
-        if (customer) { action = 'cook'; station = MENUS.get(customer.menuId).station; detail = this.startCooking(customer.menuId, customer.quantity, customer.id); }
+        const preparation = this.getPendingPreparations().find(p => !s.jobs[p.station] && this.availableServings(p.menuId) >= p.quantity);
+        if (preparation) { customer = s.customers.find(c => c.id === preparation.customerId); action = 'cook'; station = preparation.station; detail = this.startCooking(preparation.menuId, preparation.quantity, preparation.customerId, preparation.preparationId); }
       }
-      if (detail?.ok) { this._recordStaff(role, action, customer, station); events.push({ type: 'staffAction', role, kind: action, table: customer?.table, message: `${STAFF_ROLES[role].name}が${action === 'cook' ? '調理' : action === 'serve' ? '配膳' : action === 'checkout' ? '会計' : action === 'clean' ? '片づけ' : '注文受付'}を行いました。` }); }
+      if (detail?.ok) { this._recordStaff(role, action, customer, station); events.push({ type: 'staffAction', role, kind: action, table: customer?.table, message: `${STAFF_ROLES[role].name}が${detail.staged ? 'セットの準備' : action === 'cook' ? '調理' : action === 'serve' ? '配膳' : action === 'checkout' ? '会計' : action === 'clean' ? '片づけ' : '注文受付'}を行いました。` }); }
     }
     s.staff.timer = s.staff.timers.hall;
   }
@@ -682,7 +858,7 @@ export class CafeSimulation {
     const s = this.state;
     if (s.phase !== 'open' || !validInteger(quantity, 1, 4)) return false;
     this._add('arrivals', quantity); this._add('groups', 1);
-    const enabled = MENU.filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
+    const enabled = this.getMenuCatalog().filter(m => s.menu[m.id].enabled && s.menu[m.id].unlocked);
     if (!enabled.length) { this._lostDemand(quantity, 'lostStock'); return false; }
     // Preferences are chosen before stock checks; out-of-stock demand is a lost opportunity.
     const menu = enabled[Math.floor(this._random() * enabled.length)], details = this.getMenuDetails(menu.id);
@@ -712,9 +888,9 @@ export class CafeSimulation {
     this._receiveDeliveries(events);
     if (s.phase === 'open' && s.minute >= CLOSE_MINUTE - 1e-8) { s.minute = CLOSE_MINUTE; s.phase = 'closing'; s.arrivalSchedule = []; events.push({ type: 'closing', message: '18:00になりました。新規受付を終了します。' }); }
     for (const [station, job] of Object.entries(s.jobs)) {
-      if (!job || job.ready) continue;
+      if (!job || job.ready || job.mode === 'manual') continue;
       job.remaining = Math.max(0, job.remaining - dt);
-      if (job.remaining < 1e-8) { job.remaining = 0; job.ready = true; events.push({ type: 'dishReady', station, menuId: job.menuId, quantity: job.quantity, message: `${MENUS.get(job.menuId).name}が${job.quantity}人分できました。` }); }
+      if (job.remaining < 1e-8) { job.remaining = 0; job.ready = true; events.push({ type: 'dishReady', station, menuId: job.menuId, quantity: job.quantity, message: `${this.getMenu(job.menuId).name}が${job.quantity}人分できました。` }); }
     }
     for (const c of s.customers) {
       if (c.status === 'arriving') {
@@ -742,50 +918,182 @@ export class CafeSimulation {
     const c = this.state.customers.find(guest => guest.id === customerId);
     if (!c || c.status !== 'waiting') return result(false, 'このお客さまは注文を待っていません。');
     c.status = 'ordered'; c.unitPrice = this.state.menu[c.menuId].price; c.amount = c.unitPrice * c.quantity;
-    c.waitTotal = 22 / MINUTES_PER_SECOND; c.waitRemaining = c.waitTotal;
+    c.waitTotal = (this.getMenu(c.menuId).type === 'set' ? 38 : 22) / MINUTES_PER_SECOND; c.waitRemaining = c.waitTotal;
     this._gainSkill('service', 0.035 * c.quantity);
-    return result(true, `${c.name}さん：${MENUS.get(c.menuId).name}を${c.quantity}人分お願いします。`, { customer: clone(c), menu: MENUS.get(c.menuId) });
+    return result(true, `${c.name}さん：${this.getMenu(c.menuId).name}を${c.quantity}人分お願いします。`, { customer: clone(c), menu: this.getMenu(c.menuId) });
   }
   _dishMatches(dish, c) { return dish.menuId === c.menuId && dish.quantity === c.quantity && (dish.customerId === null || dish.customerId === c.id); }
   _hasDishFor(c) { return [this.state.hand, ...Object.values(this.state.jobs)].some(d => d && this._dishMatches(d, c)); }
   getCookingDuration(menuId, quantity = 1) {
-    const m = MENUS.get(menuId); if (!m) return 0;
+    const m = this.getMenu(menuId); if (!m) return 0;
     const s = this.state, equipment = EQUIPMENT_CATALOG[m.station][s.shop.equipment[m.station]];
     const skillFactor = 1.15 - s.skills[m.category] * 0.004;
     const assistance = 1 - Math.min(0.18, this._activeStaff('kitchen') * 0.09);
-    const batch = m.duration * (1 + (clamp(quantity, 1, 4) - 1) * 0.58) * equipment.speedFactor * skillFactor * assistance;
+    const batch = m.duration * (1 + (clamp(quantity, 1, 8) - 1) * 0.58) * equipment.speedFactor * skillFactor * assistance;
     const capacityLimit = quantity / equipment.capacity * 60 / MINUTES_PER_SECOND;
     return Math.round(Math.max(1, batch, capacityLimit) * 10) / 10;
   }
-  startCooking(menuId, quantity = null, customerId = null) {
-    const s = this.state, m = MENUS.get(menuId);
+  _preparations(c) {
+    const menu = this.getMenu(c.menuId);
+    return (menu.type === 'set' ? menu.components : [{ menuId: c.menuId, quantity: 1 }]).map((p, index) => ({
+      preparationId: `${c.id}:${index}`, customerId: c.id, menuId: p.menuId, name: this.getMenu(p.menuId).name,
+      quantity: p.quantity * c.quantity, station: this.getMenu(p.menuId).station, table: c.table, orderName: menu.name,
+    }));
+  }
+  getOrderProgress(customerId) {
+    const c = this.state.customers.find(c => c.id === customerId); if (!c) return null;
+    const inHand = this.state.hand && this._dishMatches(this.state.hand, c);
+    const components = this._preparations(c).map(p => {
+      const staged = c.preparedDishes?.some(d => d.preparationId === p.preparationId);
+      const job = Object.values(this.state.jobs).find(j => j && j.customerId === c.id && j.menuId === p.menuId && (!j.preparationId || j.preparationId === p.preparationId));
+      const status = inHand ? 'tray' : staged ? 'staged' : job ? (job.ready ? 'ready' : 'cooking') : ['eating', 'paying', 'leaving'].includes(c.status) ? 'served' : 'pending';
+      return { ...p, status, manual: job?.mode === 'manual', stepIndex: job?.craft?.stepIndex ?? null };
+    });
+    return { customerId, components, total: components.length, collected: components.filter(p => ['staged', 'tray', 'served'].includes(p.status)).length,
+      ready: components.every(p => ['ready', 'staged', 'tray', 'served'].includes(p.status)),
+      readyToAssemble: this.getMenu(c.menuId).type === 'set' && components.every(p => p.status === 'staged') };
+  }
+  getPendingPreparations(station = null) {
+    return this.state.customers.filter(c => c.status === 'ordered').flatMap(c => this.getOrderProgress(c.id).components)
+      .filter(p => p.status === 'pending' && (station === null || p.station === station));
+  }
+  getActiveCraft(station) {
+    const job = this.state.jobs[station]; return job?.mode === 'manual' ? job : null;
+  }
+  _startPreparation(menuId, quantity = null, customerId = null, preparationId = null, mode = 'auto') {
+    const s = this.state, m = this.getMenu(menuId);
     if (!['open', 'closing'].includes(s.phase)) return result(false, '開店後に調理をはじめられます。');
-    if (!m || !s.menu[menuId].unlocked || !s.menu[menuId].enabled) return result(false, '販売中のメニューを選んでください。');
+    if (!m || m.type === 'set' || !s.menu[menuId].unlocked) return result(false, '単品またはセットの構成品を選んでください。');
     if (s.jobs[m.station]) return result(false, 'この設備は使用中です。完成品を受け取ってください。');
-    const customer = customerId === null ? s.customers.find(c => c.status === 'ordered' && c.menuId === menuId && !this._hasDishFor(c)) : s.customers.find(c => c.id === customerId && c.status === 'ordered' && c.menuId === menuId);
-    if (customerId !== null && !customer) return result(false, '調理する注文が見つかりません。');
-    if (customer && this._hasDishFor(customer)) return result(false, 'この組の料理は準備済みです。');
-    const count = quantity ?? customer?.quantity ?? 1;
-    if (!validInteger(count, 1, 4) || (customer && count !== customer.quantity)) return result(false, '注文の人数と調理数を合わせてください。');
+    const pending = this.getPendingPreparations(m.station).filter(p => p.menuId === menuId);
+    const preparation = pending.find(p => (customerId === null || p.customerId === customerId) && (preparationId === null || p.preparationId === preparationId));
+    const customer = preparation ? s.customers.find(c => c.id === preparation.customerId) : null;
+    if ((customerId !== null || preparationId !== null) && !preparation) return result(false, 'この注文の調理は着手済みか、見つかりません。');
+    if (!s.menu[menuId].enabled && (!customer || this.getMenu(customer.menuId).type !== 'set')) return result(false, '販売中のメニューを選んでください。');
+    const count = quantity ?? preparation?.quantity ?? 1;
+    if (!validInteger(count, 1, preparation ? 8 : 4) || (preparation && count !== preparation.quantity)) return result(false, '注文の人数・セット構成と調理数を合わせてください。');
     const recipe = Object.fromEntries(Object.entries(m.recipe).map(([id, n]) => [id, n * count]));
-    if (!this._recipeAvailable(recipe)) return result(false, `${count}人分の材料が足りません。`);
+    if (!this._recipeAvailable(recipe)) return result(false, `${count}食分の材料が足りません。`);
+    if (mode === 'manual' && !getCraftSteps(m.craftProfile).length) return result(false, 'この商品の作業工程が見つかりません。');
     const quality = this.getMenuDetails(menuId).quality, cost = this._consume(recipe), duration = this.getCookingDuration(menuId, count);
-    s.jobs[m.station] = { menuId, quantity: count, customerId: customer?.id ?? null, quality, cost, total: duration, remaining: duration, ready: false };
-    this._gainSkill(m.category, 0.075 * count); s.menu[menuId].recipeLevel = Math.min(100, s.menu[menuId].recipeLevel + 0.02 * count);
-    return result(true, `${m.name}を${count}人分準備しています。`, { station: m.station, duration, quantity: count, customerId: customer?.id ?? null });
+    const job = { menuId, quantity: count, customerId: customer?.id ?? null, preparationId: preparation?.preparationId ?? null,
+      quality, cost, total: duration, remaining: duration, ready: false, mode };
+    if (mode === 'manual') { job.baseQuality = quality; job.craft = { profileId: m.craftProfile, stepIndex: 0, results: [] }; }
+    else { this._gainSkill(m.category, 0.075 * count); s.menu[menuId].recipeLevel = Math.min(100, s.menu[menuId].recipeLevel + 0.02 * count); }
+    s.jobs[m.station] = job; this._refresh();
+    return result(true, `${m.name}を${count}食分${mode === 'manual' ? '手作業で仕上げます' : '準備しています'}。`,
+      { station: m.station, duration, quantity: count, customerId: job.customerId, preparationId: job.preparationId, job: clone(job) });
+  }
+  startCooking(menuId, quantity = null, customerId = null, preparationId = null) {
+    return this._startPreparation(menuId, quantity, customerId, preparationId, 'auto');
+  }
+  beginCraft(menuId, quantity = null, customerId = null, preparationId = null) {
+    return this._startPreparation(menuId, quantity, customerId, preparationId, 'manual');
+  }
+  _submitCraft(job, stepId, score, practice = false) {
+    if (!job || job.mode !== 'manual' || job.ready || !validNumber(score, 0, 100)) return result(false, '作業中の工程と0〜100の評価を確認してください。');
+    const steps = getCraftSteps(job.craft.profileId), expected = steps[job.craft.stepIndex];
+    if (!expected || expected.id !== stepId) return result(false, 'この工程は確定済み、または順序が違います。');
+    job.craft.results.push({ stepId, score: Math.round(score * 10) / 10 }); job.craft.stepIndex++;
+    if (job.craft.stepIndex < steps.length) { this._refresh(); return result(true, '工程を記録しました。', { completed: false, job: clone(job) }); }
+    const average = job.craft.results.reduce((n, r) => n + r.score, 0) / steps.length;
+    job.quality = Math.round(clamp(job.baseQuality + (average - 65) * 0.30, 0, 100) * 10) / 10;
+    job.ready = true; job.remaining = 0;
+    const menu = this.getMenu(job.menuId), before = this.state.skills[menu.category];
+    this._gainSkill(menu.category, practice ? 2 + average * 0.035 : (0.20 + average * 0.006) * Math.sqrt(job.quantity));
+    this.state.menu[job.menuId].recipeLevel = Math.min(100, this.state.menu[job.menuId].recipeLevel + (practice ? 0.5 + average / 100 : 0.04 * job.quantity));
+    const skillGain = this.state.skills[menu.category] - before;
+    const summary = { menuId: job.menuId, score: Math.round(average * 10) / 10, quality: job.quality, practice, skillGain, results: clone(job.craft.results) };
+    this.state.craftStats.completed++; this.state.craftStats.practice += practice ? 1 : 0;
+    this.state.craftStats.totalScore += summary.score; this.state.craftStats.lastScore = summary.score;
+    this.state.lastCraftResult = summary; this._refresh();
+    return result(true, `${menu.name}の仕上がり ${summary.score}点・品質 ${job.quality}。`, { completed: true, ...summary, job: clone(job) });
+  }
+  submitCraftStep(station, stepId, score) {
+    if (!['open', 'closing'].includes(this.state.phase) || !['coffee', 'kitchen'].includes(station)) return result(false, '作業中の設備が見つかりません。');
+    return this._submitCraft(this.state.jobs[station], stepId, score);
+  }
+  cancelCraft(station) {
+    const job = this.state.jobs[station];
+    if (!job || job.mode !== 'manual') return result(false, '中止する手作業はありません。');
+    this._discardDish(job); this.state.jobs[station] = null; this._refresh();
+    return result(true, '調理を中止しました。使用済みの材料は戻らず、廃棄に記録します。');
+  }
+  beginCraftPractice(menuId) {
+    const s = this.state, m = this.getMenu(menuId);
+    if (s.phase !== 'closed' || s.afterHoursMinutes < 30) return result(false, '操作練習には閉店後の持ち時間30分が必要です。');
+    if (s.craftPractice) return result(false, '進行中の練習を先に終えてください。', { job: clone(s.craftPractice) });
+    if (!m || m.type === 'set') return result(false, '練習する単品メニューを選んでください。');
+    if (!this._recipeAvailable(m.recipe)) return result(false, '1食分の練習材料が足りません。');
+    const quality = this.getMenuDetails(menuId).quality;
+    s.craftPractice = { menuId, quantity: 1, mode: 'manual', ready: false, baseQuality: quality, quality,
+      cost: this._consume(m.recipe, 'practice'), craft: { profileId: m.craftProfile, stepIndex: 0, results: [] } };
+    s.afterHoursMinutes -= 30; this._refresh(); return result(true, '1食分の材料と30分を使って操作を練習します。', { job: clone(s.craftPractice) });
+  }
+  submitCraftPracticeStep(stepId, score) {
+    if (this.state.phase !== 'closed') return result(false, '閉店後の練習を再開してください。');
+    const answer = this._submitCraft(this.state.craftPractice, stepId, score, true);
+    if (answer.ok && answer.completed) { this.state.craftPractice = null; this._refresh(); }
+    return answer;
+  }
+  cancelCraftPractice() {
+    if (!this.state.craftPractice) return result(false, '進行中の操作練習はありません。');
+    this.state.craftPractice = null; this._refresh(); return result(true, '練習を終了しました。確保した時間と使用した材料は戻りません。');
+  }
+  _stagedSetDish(c) {
+    const parts = this._preparations(c), dishes = c.preparedDishes || [];
+    if (this.getMenu(c.menuId).type !== 'set' || parts.some(p => !dishes.some(d => d.preparationId === p.preparationId))) return null;
+    const totalUnits = dishes.reduce((n, d) => n + d.quantity, 0);
+    return { menuId: c.menuId, quantity: c.quantity, customerId: c.id, items: clone(dishes),
+      quality: Math.round(dishes.reduce((n, d) => n + d.quality * d.quantity, 0) / totalUnits * 10) / 10,
+      cost: dishes.reduce((n, d) => n + d.cost, 0) };
+  }
+  assembleOrder(customerId) {
+    const s = this.state, c = s.customers.find(c => c.id === customerId && c.status === 'ordered');
+    if (s.hand) return result(false, 'トレーがいっぱいです。先に配膳してください。');
+    const dish = c && this._stagedSetDish(c); if (!dish) return result(false, 'セットの全品を完成させ、受け取ってください。');
+    s.hand = dish; c.preparedDishes = []; this._refresh();
+    return result(true, `${this.getMenu(c.menuId).name}を${c.quantity}人分まとめました。`, { menuId: c.menuId, quantity: c.quantity, assembled: true });
+  }
+  _stageSetPart(station) {
+    const s = this.state, job = s.jobs[station], c = job && s.customers.find(c => c.id === job.customerId && c.status === 'ordered');
+    if (!job?.ready || !c || this.getMenu(c.menuId).type !== 'set') return false;
+    const { menuId, quantity, customerId, preparationId, quality, cost } = job;
+    c.preparedDishes ||= [];
+    if (c.preparedDishes.some(d => d.preparationId === preparationId)) return false;
+    c.preparedDishes.push({ menuId, quantity, customerId, preparationId, quality, cost }); s.jobs[station] = null; return c;
   }
   collectDish(station) {
     const s = this.state;
     if (!['coffee', 'kitchen'].includes(station)) return result(false, '設備が見つかりません。');
+    const job = s.jobs[station];
+    if (!job || !job.ready) {
+      const staged = s.customers.find(c => c.status === 'ordered' && this.getOrderProgress(c.id)?.readyToAssemble);
+      if (staged) return this.assembleOrder(staged.id);
+      return result(false, job ? 'まだ準備中です。' : '受け取れる料理はありません。');
+    }
+    const setCustomer = this._stageSetPart(station);
+    if (setCustomer) {
+      const progress = this.getOrderProgress(setCustomer.id);
+      if (progress.readyToAssemble && !s.hand) return this.assembleOrder(setCustomer.id);
+      this._refresh(); return result(true, `${this.getMenu(job.menuId).name}をまとめ台へ。${progress.collected}/${progress.total}品がそろいました。`, { staged: true, customerId: setCustomer.id, progress });
+    }
     if (s.hand) return result(false, 'トレーがいっぱいです。先に配膳してください。');
-    const job = s.jobs[station]; if (!job || !job.ready) return result(false, job ? 'まだ準備中です。' : '受け取れる料理はありません。');
     const { menuId, quantity, customerId, quality, cost } = job;
-    s.hand = { menuId, quantity, customerId, quality, cost }; s.jobs[station] = null;
-    return result(true, `${MENUS.get(menuId).name}を${quantity}人分トレーにのせました。`, { menuId, quantity });
+    s.hand = { menuId, quantity, customerId, quality, cost }; s.jobs[station] = null; this._refresh();
+    return result(true, `${this.getMenu(menuId).name}を${quantity}人分トレーにのせました。`, { menuId, quantity });
+  }
+  completeServiceTask(kind, targetId, score) {
+    if (!validNumber(score, 0, 100) || !['checkout', 'clean'].includes(kind)) return result(false, '作業の種類と評価を確認してください。');
+    const before = this.state.skills.service;
+    const answer = kind === 'checkout' ? this.checkout(targetId) : this.cleanTable(Number(targetId));
+    if (!answer.ok) return answer;
+    this._gainSkill('service', 0.1 + score * 0.004); this._refresh();
+    return { ...answer, score, skillGain: this.state.skills.service - before };
   }
   _serveDish(c, dish) {
     if (!c || c.status !== 'ordered') return result(false, '注文を受けたお客さまに配膳してください。');
-    if (!dish || !this._dishMatches(dish, c)) return result(false, `ご注文は${MENUS.get(c.menuId).name} ${c.quantity}人分です。`);
+    if (!dish || !this._dishMatches(dish, c)) return result(false, `ご注文は${this.getMenu(c.menuId).name} ${c.quantity}人分です。`);
     const fair = this.getMenuDetails(c.menuId).fairPrice;
     c.quality = dish.quality;
     c.rating = clamp(2.25 + dish.quality * 0.032 + this.state.skills.service * 0.005 - Math.max(0, c.timeWaited * MINUTES_PER_SECOND - 6) * 0.045 - Math.max(0, c.unitPrice / fair - 1) * 0.8, 1, 5);
@@ -813,6 +1121,10 @@ export class CafeSimulation {
   _dirty(table) { if (!this.state.dirtyTables.includes(table)) this.state.dirtyTables.push(table); }
   _loseCustomer(c, reason = 'lostWait') {
     if (c.status === 'leaving') return;
+    for (const dish of c.preparedDishes || []) this._discardDish(dish);
+    if (c.preparedDishes) c.preparedDishes = [];
+    for (const [station, job] of Object.entries(this.state.jobs)) if (job?.customerId === c.id) { this._discardDish(job); this.state.jobs[station] = null; }
+    if (this.state.hand?.customerId === c.id) { this._discardDish(this.state.hand); this.state.hand = null; }
     if (['ordered', 'eating', 'paying'].includes(c.status)) this._dirty(c.table);
     this._lostDemand(c.quantity, reason);
     this.state.reputation = clamp(this.state.reputation - 0.025 * c.quantity, 0, 5);
@@ -859,6 +1171,7 @@ export class CafeSimulation {
   nextDay() {
     const s = this.state;
     if (s.phase !== 'closed') return result(false, '閉店の精算を済ませてください。');
+    if (s.craftPractice) return result(false, '練習中の工程を終えるか、練習を終了してから翌日へ進んでください。');
     const oldMonth = monthKey(s.date); this._refresh();
     s.day++; s.date = addDays(s.date, 1); s.phase = 'prep'; s.minute = OPEN_MINUTE; s.elapsed = 0;
     s.staff.shift = { hall: 0, kitchen: 0 }; s.staff.timers = { hall: 0, kitchen: 0 }; s.staff.timer = 0;
@@ -880,8 +1193,9 @@ export class CafeSimulation {
     const paying = s.customers.find(c => c.status === 'paying'); if (paying) return this.checkout(paying.id);
     const ready = Object.entries(s.jobs).find(([, job]) => job?.ready); if (ready) return this.collectDish(ready[0]);
     const waiting = s.customers.find(c => c.status === 'waiting'); if (waiting) return this.takeOrder(waiting.id);
-    const order = s.customers.find(c => c.status === 'ordered' && !this._hasDishFor(c) && !s.jobs[MENUS.get(c.menuId).station]);
-    if (order) return this.availableServings(order.menuId) >= order.quantity ? this.startCooking(order.menuId, order.quantity, order.id) : this.declineOrder(order.id);
+    const staged = s.customers.find(c => c.status === 'ordered' && this.getOrderProgress(c.id).readyToAssemble); if (staged) return this.assembleOrder(staged.id);
+    const preparation = this.getPendingPreparations().find(p => !s.jobs[p.station]);
+    if (preparation) return this.availableServings(preparation.menuId) >= preparation.quantity ? this.startCooking(preparation.menuId, preparation.quantity, preparation.customerId, preparation.preparationId) : this.declineOrder(preparation.customerId);
     if (s.dirtyTables.length) return this.cleanTable(s.dirtyTables[0]);
     return null;
   }

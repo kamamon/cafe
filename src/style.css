@@ -792,3 +792,17 @@ select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmln
 
 .lost-customers { display:grid; gap:7px; padding:13px 15px; border:1px solid #e5d9c6; background:#f7eee1; border-radius:10px; color:#926c41; margin:17px 0; font-size:13px; }
 .lost-customers small { font-size:10px; line-height:1.8; }
+
+/* Multi-product orders and resumable craft tasks. */
+.set-progress { margin:1rem 0; padding:1rem; border:1px solid var(--line, #dce2d7); border-radius:18px; background:#f5f6ee; }
+.set-progress h4 { font-size:.95rem; margin:0 0 .75rem; color:#244c3c; }
+.set-components { display:grid; gap:.65rem; }
+.set-component { display:flex; align-items:center; justify-content:space-between; gap:.6rem; }
+.set-component > span:first-child { min-width:0; display:grid; gap:.2rem; }
+.set-component strong { font-size:.9rem; overflow-wrap:anywhere; }
+.set-component small { font-size:.8rem; color:#697568; }
+.set-component .status-badge { flex-shrink:0; font-size:.75rem; white-space:normal; text-align:center; max-width:7rem; }
+.set-component .is-ready { background:#dce9d9; color:#234c37; }
+.current-preparation,.assembled-order { border:1px solid #cbd6c5; border-radius:20px; padding:1.1rem; margin:1rem 0; background:#f1f5e9; }
+.current-preparation h3,.assembled-order h3 { margin:.5rem 0 1rem; overflow-wrap:anywhere; }
+.current-preparation .text-button { margin-top:.65rem; }

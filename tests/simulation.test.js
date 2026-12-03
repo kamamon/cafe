@@ -36,7 +36,7 @@ function assertCash(sim) {
 }
 
 test('opening funds reconcile for location, size, fitout and every equipment tier', () => {
-  assert.equal(SAVE_VERSION, 3); assert.equal(MINUTES_PER_SECOND, 0.6);
+  assert.equal(SAVE_VERSION, 4); assert.equal(MINUTES_PER_SECOND, 0.6);
   for (const locationId of Object.keys(LOCATIONS)) for (const sizeId of Object.keys(SHOP_SIZES)) for (const rank of ['basic', 'standard', 'premium']) {
     const plan = { locationId, sizeId, equipment: Object.fromEntries(Object.keys(EQUIPMENT_CATALOG).map(k => [k, rank])) };
     const q = quoteOpening(plan), sim = new CafeSimulation(null, plan);
@@ -358,9 +358,9 @@ test('saved operations resume deterministically with pending cooking, customers 
   assert.deepEqual(copy.state, sim.state); restore(sim);
 });
 
-test('strict v3 saves reject old versions, forged accounting, corrupt lots and invalid state ranges', () => {
+test('strict v4 saves reject old versions, forged accounting, corrupt lots and invalid state ranges', () => {
   const sim = new CafeSimulation(); sim.simulateDay(); sim.placeOrder({ beans: 1 });
-  assert.throws(() => new CafeSimulation({ version: 2, state: sim.state }), /v3/);
+  assert.throws(() => new CafeSimulation({ version: 2, state: sim.state }), /v4/);
   assert.throws(() => new CafeSimulation('not json'));
   const changes = [s => s.cash++, s => s.inventory.beans++, s => s.assets.prepaidProcurement++, s => s.loan.balance++,
     s => s.loan.principalArrears = s.loan.balance + 1, s => s.staff.hired.hall = 3,

@@ -1,5 +1,5 @@
 /**
- * Shared economic assumptions for KOMOREBI v3.
+ * Shared economic assumptions and extensible recipe catalog for KOMOREBI v4.
  * Observations: 2026-12-03. All in-game amounts are tax-inclusive yen.
  * Source prices are examples, never a quote or an automatic loan approval.
  * `cost` is per usable recipe unit; `pack` is usable units per order pack.
@@ -13,7 +13,7 @@ const freeze = (value) => {
 };
 
 export const RESEARCH_DATE = '2026-12-03';
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 export const OPEN_MINUTE = 9 * 60;
 export const CLOSE_MINUTE = 18 * 60;
 export const MINUTES_PER_SECOND = 0.6;
@@ -58,6 +58,8 @@ export const SOURCES = freeze([
   { id: 'milk-delivery', title: '武田牛乳店 法人向け定期配送', url: 'https://tkd-milk.com/contents/category/business/', date: RESEARCH_DATE, note: '実例は翌週分をまとめて注文し、毎日・週2回等で分納、月単位の請求。月1回契約へまとめるゲーム設計は応用で、一般的な発注慣行という意味ではない。' },
   { id: 'meta-auction', title: 'Meta 広告オークションと配信の説明', url: 'https://about.fb.com/wp-content/uploads/2023/01/Toward_fairness_in_personalized_ads.pdf', date: '2023-01', note: '広告配信は入札、推定アクション率、広告の品質等で決まる。ゲームの広告費→認知→来店の係数は独自モデルで、実際のCPM/CACの推定ではない。' },
   { id: 'emergency-delivery', title: 'SBS即配便 飲食店の食材配送事例', url: 'https://www.sbs-sokuhai.com/sbsskhi/solution/case006_foodstuffs/', date: RESEARCH_DATE, note: 'チルド食材の当日配達等の事例。ゲームの緊急割増15%・送料1,500円・2時間は公表運賃ではなくモデル設定。' },
+  { id: 'tea-ff', title: 'UCCフーヅフリッジ テトラアールグレイ50TB', url: 'https://foodsfridge.jp/products/418421000', date: '2026-12-04', note: '税込1,393円、2g×50袋。ゲームは1袋28円、1箱1,400円へ丸め。150mL・2分の抽出例はこの商品の案内で、すべての茶葉に共通ではない。' },
+  { id: 'cocoa-tomiz', title: '富澤商店 純ココアパウダー', url: 'https://tomiz.com/category/351505', date: '2026-12-04', note: '純ココアパウダー500gの通常掲載価格2,937円（税込）。セール価格と区別し、ゲームは10g59円×50食=2,950円へ丸め。' },
 ]);
 
 export const MODEL_NOTES = freeze([
@@ -69,7 +71,8 @@ export const MODEL_NOTES = freeze([
   '来客・価格受容・SNS効果・熟練成長・故障予備費・食品の運用期限・採用費・付帯人件費はゲーム用の推定です。実店舗の平均や売上保証ではありません。',
   '月1回の通常発注で月間数量を契約・前払し、生鮮品は分納します。納品前の食材は使えません。緊急便は15%割増＋1,500円、約2営業時間のモデルです。',
   '食品期限は安全を保証する期限ではなく、納品・開封をまとめたゲーム上の運用基準です。実際は商品表示と保存条件を確認します。',
-  '食材価格のうち豆・牛乳は掲載価格から換算、その他は仕入れシナリオの推定値です。端数・使用可能量への換算で掲載価格と数円〜十数円の差があります。',
+  '食材価格のうち豆・牛乳・紅茶・ココアは掲載価格から換算、その他は仕入れシナリオの推定値です。端数・使用可能量への換算で掲載価格と数円〜十数円の差があります。追加メニュー資料は2026年12月4日確認です。',
+  'メニューは材料・作業工程・販売条件のデータで追加できます。定番24品に加え、開発済み商品の看板商品と2〜3品のセットを作成できます。新商品も材料原価・保管・納品の制約を受けます。',
   '給与は働いた時間に応じて発生し月末支払。12%の付帯負担は福利・保険・教育等の概算で、すべてのアルバイトに同率の法定保険料がかかるという意味ではありません。',
 ]);
 
@@ -148,19 +151,44 @@ export const INGREDIENTS = freeze({
   eggs: { name: 'たまご', unit: '個', cost: 35, pack: 10, packageLabel: '10個パック', shelfLifeDays: 14, deliveryEveryDays: 7, storage: 'cold', volume: 0.08, sourceIds: [], assumption: '10個350円の仕入シナリオ推定。期限14日はモデル。' },
   greens: { name: 'リーフ', unit: '食分', cost: 45, pack: 10, packageLabel: '300g / 30g×10食', shelfLifeDays: 3, deliveryEveryDays: 2, storage: 'cold', volume: 0.15, sourceIds: [], assumption: '300g450円の仕入シナリオ推定。容積には葉物のかさを含む。' },
   cake: { name: 'チーズケーキ', unit: '切', cost: 250, pack: 6, packageLabel: '冷凍6カット', shelfLifeDays: 30, deliveryEveryDays: 15, storage: 'frozen', volume: 0.2, sourceIds: [], assumption: '仕入冷凍ケーキ6切1,500円のモデル。開発は盛り付け・提供レシピの改良。' },
+  tea: { name: '紅茶', unit: '袋', cost: 28, pack: 50, packageLabel: '2g×50ティーバッグ', shelfLifeDays: 90, deliveryEveryDays: 30, storage: 'dry', volume: 0.005, sourceIds: ['tea-ff'], assumption: '掲載1,393円/50袋から丸め。90日は開封後の風味管理を簡略化した運用期限。' },
+  cocoa: { name: 'ココア', unit: '食分', cost: 59, pack: 50, packageLabel: '500g / 10g×50食', shelfLifeDays: 60, deliveryEveryDays: 30, storage: 'dry', volume: 0.02, sourceIds: ['cocoa-tomiz'], assumption: '通常掲載2,937円/500gから丸め。60日はゲーム用の開封後運用期限。' },
+  jam: { name: 'いちごジャム', unit: '食分', cost: 40, pack: 25, packageLabel: '500g / 20g×25食', shelfLifeDays: 14, deliveryEveryDays: 7, storage: 'cold', volume: 0.03, sourceIds: [], assumption: '500g1,000円の仕入れシナリオ。開封後14日で管理するゲーム用推定。' },
+  cheese: { name: 'チーズ', unit: '食分', cost: 40, pack: 50, packageLabel: '1kg / 20g×50食', shelfLifeDays: 7, deliveryEveryDays: 5, storage: 'cold', volume: 0.03, sourceIds: [], assumption: '1kg2,000円の仕入れシナリオ。個別商品の実売額・安全期限ではない。' },
+  ham: { name: 'スライスハム', unit: '食分', cost: 90, pack: 16, packageLabel: '約500g / 30g×16食', shelfLifeDays: 3, deliveryEveryDays: 2, storage: 'cold', volume: 0.04, sourceIds: [], assumption: '可食480gを1,440円とする仕入れシナリオ。開封をまとめて3日管理するモデル。' },
+  yogurt: { name: 'プレーンヨーグルト', unit: '食分', cost: 60, pack: 10, packageLabel: '1kg / 100g×10食', shelfLifeDays: 5, deliveryEveryDays: 3, storage: 'cold', volume: 0.12, sourceIds: [], assumption: '1kg600円の仕入れシナリオ。5日は開封後管理を簡略化したゲームの運用期限。' },
+  berries: { name: '冷凍ベリー', unit: '食分', cost: 90, pack: 10, packageLabel: '500g / 50g×10食', shelfLifeDays: 30, deliveryEveryDays: 15, storage: 'frozen', volume: 0.08, sourceIds: [], assumption: '500g900円の仕入れシナリオ。冷凍保管30日と調理時の解凍をまとめて扱う。' },
 });
 
-const menu = (entry) => ({ ...entry, price: entry.basePrice, sourceIds: ['menu-doutor', 'menu-bluebottle', 'sca-skills'], assumption: '販売価格・開発費・調理時間はゲーム用の設定。材料費はレシピ×食材単価で算出。' });
+const menu = (entry) => ({ type: 'single', initiallyUnlocked: false, ...entry, price: entry.basePrice, sourceIds: ['menu-doutor', 'menu-bluebottle', 'sca-skills'], assumption: '販売価格・開発費・調理時間はゲーム用の設定。材料費はレシピ×食材単価で算出。' });
 export const MENU = freeze([
-  menu({ id: 'coffee', name: 'ハンドドリップ', basePrice: 580, station: 'coffee', category: 'coffee', duration: 6, recipe: { beans: 1 }, description: '豆18gで淹れる定番の一杯。', color: '#8c5839', icon: 'coffee', initiallyUnlocked: true, developmentCost: 3000 }),
-  menu({ id: 'latte', name: 'カフェラテ', basePrice: 680, station: 'coffee', category: 'coffee', duration: 8, recipe: { beans: 1, milk: 1 }, description: 'エスプレッソときめ細かなミルク。', color: '#d8b88b', icon: 'cup', initiallyUnlocked: true, developmentCost: 4500 }),
-  menu({ id: 'matcha', name: '抹茶ラテ', basePrice: 720, station: 'coffee', category: 'coffee', duration: 7, recipe: { matcha: 1, milk: 1 }, description: '抹茶の苦みとミルクの甘みを調整。', color: '#82a26f', icon: 'leaf', initiallyUnlocked: false, developmentCost: 6500 }),
-  menu({ id: 'toast', name: 'バタートースト', basePrice: 520, station: 'kitchen', category: 'kitchen', duration: 7, recipe: { bread: 1, butter: 1 }, description: '焼き加減とバターの広がりが決め手。', color: '#d7a15e', icon: 'toast', initiallyUnlocked: true, developmentCost: 3000 }),
-  menu({ id: 'sandwich', name: 'たまごサンド', basePrice: 850, station: 'kitchen', category: 'kitchen', duration: 10, recipe: { bread: 2, eggs: 1, greens: 1 }, description: 'たまごとリーフをはさんだ軽いランチ。', color: '#e2bc55', icon: 'sandwich', initiallyUnlocked: true, developmentCost: 5000 }),
-  menu({ id: 'cake', name: 'チーズケーキ', basePrice: 650, station: 'kitchen', category: 'kitchen', duration: 4, recipe: { cake: 1 }, description: '仕入れた冷凍ケーキの仕上げと提供を研究。', color: '#e6c887', icon: 'cake', initiallyUnlocked: false, developmentCost: 6000 }),
+  menu({ id: 'coffee', name: 'ハンドドリップ', basePrice: 580, station: 'coffee', category: 'coffee', craftProfile: 'drip', duration: 6, recipe: { beans: 1 }, description: '豆18gで淹れる定番の一杯。', color: '#8c5839', icon: 'coffee', initiallyUnlocked: true, developmentCost: 3000 }),
+  menu({ id: 'latte', name: 'カフェラテ', basePrice: 680, station: 'coffee', category: 'coffee', craftProfile: 'latte', duration: 8, recipe: { beans: 1, milk: 1 }, description: 'エスプレッソときめ細かなミルク。', color: '#d8b88b', icon: 'cup', initiallyUnlocked: true, developmentCost: 4500 }),
+  menu({ id: 'matcha', name: '抹茶ラテ', basePrice: 720, station: 'coffee', category: 'coffee', craftProfile: 'matcha', duration: 7, recipe: { matcha: 1, milk: 1 }, description: '抹茶の苦みとミルクの甘みを調整。', color: '#82a26f', icon: 'leaf', initiallyUnlocked: false, developmentCost: 6500 }),
+  menu({ id: 'toast', name: 'バタートースト', basePrice: 520, station: 'kitchen', category: 'kitchen', craftProfile: 'toast', duration: 7, recipe: { bread: 1, butter: 1 }, description: '焼き加減とバターの広がりが決め手。', color: '#d7a15e', icon: 'toast', initiallyUnlocked: true, developmentCost: 3000 }),
+  menu({ id: 'sandwich', name: 'たまごサンド', basePrice: 850, station: 'kitchen', category: 'kitchen', craftProfile: 'sandwich', duration: 10, recipe: { bread: 2, eggs: 1, greens: 1 }, description: 'たまごとリーフをはさんだ軽いランチ。', color: '#e2bc55', icon: 'sandwich', initiallyUnlocked: true, developmentCost: 5000 }),
+  menu({ id: 'cake', name: 'チーズケーキ', basePrice: 650, station: 'kitchen', category: 'kitchen', craftProfile: 'cake', duration: 4, recipe: { cake: 1 }, description: '仕入れた冷凍ケーキの仕上げと提供を研究。', color: '#e6c887', icon: 'cake', initiallyUnlocked: false, developmentCost: 6000 }),
+  menu({ id: 'espresso', name: 'エスプレッソ', basePrice: 520, station: 'coffee', category: 'coffee', craftProfile: 'espresso', duration: 6, recipe: { beans: 1 }, description: '挽き目、タンピング、抽出量を合わせる濃い一杯。', color: '#70442f', icon: 'coffee', developmentCost: 3500 }),
+  menu({ id: 'americano', name: 'アメリカーノ', basePrice: 580, station: 'coffee', category: 'coffee', craftProfile: 'americano', duration: 7, recipe: { beans: 1 }, description: 'エスプレッソを湯で整え、香りを軽やかに。', color: '#8a5838', icon: 'coffee', developmentCost: 3500 }),
+  menu({ id: 'iced_coffee', name: 'アイスドリップ', basePrice: 620, station: 'coffee', category: 'coffee', craftProfile: 'iced_coffee', duration: 7, recipe: { beans: 1 }, description: '濃いめに抽出して氷で冷やす一杯。氷は製氷機で用意。', color: '#694d39', icon: 'coffee', developmentCost: 3500 }),
+  menu({ id: 'iced_latte', name: 'アイスカフェラテ', basePrice: 700, station: 'coffee', category: 'coffee', craftProfile: 'iced_latte', duration: 7, recipe: { beans: 1, milk: 1 }, description: '冷たいミルクと氷にエスプレッソを重ねる。', color: '#c6ad89', icon: 'cup', developmentCost: 4500 }),
+  menu({ id: 'cappuccino', name: 'カプチーノ', basePrice: 700, station: 'coffee', category: 'coffee', craftProfile: 'cappuccino', duration: 9, recipe: { beans: 1, milk: 1 }, description: '空気を含ませたミルクの泡を丁寧に仕上げる。', color: '#d6bc9b', icon: 'cup', developmentCost: 5000 }),
+  menu({ id: 'flat_white', name: 'フラットホワイト', basePrice: 740, station: 'coffee', category: 'coffee', craftProfile: 'flat_white', duration: 9, recipe: { beans: 1, milk: 1 }, description: '薄く滑らかなフォームでコーヒーの味を引き立てる。', color: '#bd9e7d', icon: 'cup', developmentCost: 5500 }),
+  menu({ id: 'tea', name: 'アールグレイ', basePrice: 560, station: 'coffee', category: 'coffee', craftProfile: 'tea', duration: 6, recipe: { tea: 1 }, description: 'ベルガモットの香りを、蒸らし時間で引き出す。', color: '#b8753e', icon: 'cup', developmentCost: 3000 }),
+  menu({ id: 'milk_tea', name: 'ミルクティー', basePrice: 650, station: 'coffee', category: 'coffee', craftProfile: 'milk_tea', duration: 8, recipe: { tea: 2, milk: 1 }, description: '濃く淹れた紅茶に温かいミルクを合わせる。', color: '#bf9770', icon: 'cup', developmentCost: 4000 }),
+  menu({ id: 'cocoa', name: 'ホットココア', basePrice: 680, station: 'coffee', category: 'coffee', craftProfile: 'cocoa', duration: 8, recipe: { cocoa: 1, milk: 1 }, description: 'ココアを練り、ミルクで滑らかにのばす。', color: '#956748', icon: 'cup', developmentCost: 4000 }),
+  menu({ id: 'hot_milk', name: 'ホットミルク', basePrice: 480, station: 'coffee', category: 'coffee', craftProfile: 'milk', duration: 5, recipe: { milk: 1 }, description: '温めすぎず、自然な甘みを残す。', color: '#e3d7bc', icon: 'cup', developmentCost: 2500 }),
+  menu({ id: 'jam_toast', name: 'いちごジャムトースト', basePrice: 600, station: 'kitchen', category: 'kitchen', craftProfile: 'toast', duration: 7, recipe: { bread: 1, butter: 1, jam: 1 }, description: '焼いたパンにバターとジャムを均一に広げる。', color: '#c86c58', icon: 'toast', developmentCost: 3000 }),
+  menu({ id: 'cheese_toast', name: 'チーズトースト', basePrice: 650, station: 'kitchen', category: 'kitchen', craftProfile: 'toast', duration: 9, recipe: { bread: 1, butter: 1, cheese: 2 }, description: 'チーズの溶け具合と焼き色を見極める。', color: '#d7b667', icon: 'toast', developmentCost: 3500 }),
+  menu({ id: 'ham_cheese_sand', name: 'ハムチーズサンド', basePrice: 920, station: 'kitchen', category: 'kitchen', craftProfile: 'sandwich', duration: 10, recipe: { bread: 2, ham: 1, cheese: 1, greens: 1 }, description: '具材をそろえて重ね、食べやすく切り分ける。', color: '#c99782', icon: 'sandwich', developmentCost: 5000 }),
+  menu({ id: 'french_toast', name: 'フレンチトースト', basePrice: 880, station: 'kitchen', category: 'kitchen', craftProfile: 'french_toast', duration: 12, recipe: { bread: 2, eggs: 1, milk: 1, butter: 1 }, description: '卵液を染み込ませ、両面を香ばしく焼き上げる。', color: '#dcb06a', icon: 'toast', developmentCost: 6000 }),
+  menu({ id: 'egg_salad', name: 'たまごとリーフのサラダ', basePrice: 720, station: 'kitchen', category: 'kitchen', craftProfile: 'salad', duration: 7, recipe: { greens: 2, eggs: 1, cheese: 1 }, description: '水切りした葉物とたまごを彩りよく盛り付ける。', color: '#89a06d', icon: 'leaf', developmentCost: 4500 }),
+  menu({ id: 'yogurt', name: 'ジャムヨーグルト', basePrice: 480, station: 'kitchen', category: 'kitchen', craftProfile: 'yogurt', duration: 4, recipe: { yogurt: 1, jam: 1 }, description: '冷たいヨーグルトにジャムを美しく添える。', color: '#dbc3b6', icon: 'cake', developmentCost: 3000 }),
+  menu({ id: 'berry_yogurt', name: 'ベリーヨーグルト', basePrice: 580, station: 'kitchen', category: 'kitchen', craftProfile: 'yogurt', duration: 5, recipe: { yogurt: 1, berries: 1 }, description: 'ヨーグルトとベリーを量り、バランスよく盛る。', color: '#b87f9a', icon: 'cake', developmentCost: 3500 }),
+  menu({ id: 'berry_cake', name: 'ベリーチーズケーキ', basePrice: 780, station: 'kitchen', category: 'kitchen', craftProfile: 'cake', duration: 6, recipe: { cake: 1, berries: 1 }, description: 'チーズケーキにベリーを添えたデザートプレート。', color: '#bd8392', icon: 'cake', developmentCost: 6000 }),
 ]);
 
-export const INITIAL_STOCK = freeze({ beans: 54, milk: 18, matcha: 0, bread: 24, butter: 45, eggs: 10, greens: 10, cake: 0 });
+export const INITIAL_STOCK = freeze({ beans: 54, milk: 18, matcha: 0, bread: 24, butter: 45, eggs: 10, greens: 10, cake: 0, tea: 0, cocoa: 0, jam: 0, cheese: 0, ham: 0, yogurt: 0, berries: 0 });
 export const DEFAULT_OPENING_PLAN = freeze({
   locationId: 'residential', sizeId: 'small', propertyType: 'fitted',
   equipment: { coffee: 'basic', kitchen: 'basic', refrigeration: 'basic', washing: 'basic' },

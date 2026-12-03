@@ -1,0 +1,57 @@
+.workshop-segments { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; padding:5px; margin:20px 0 16px; border-radius:16px; background:#e9eee3; }
+.workshop-segments button { min-height:54px; padding:9px 5px; border-radius:12px; font-size:.875rem; font-weight:650; background:transparent; line-height:1.4; }
+.workshop-segments button span { display:block; font-size:.75rem; font-weight:500; color:#667467; }
+.workshop-segments button.selected { color:var(--forest-dark); background:var(--paper); box-shadow:0 2px 6px #22382a0a; }
+.workshop-tools { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:end; margin:0 0 14px; }
+.workshop-tools .field { margin:0; min-width:0; font-size:.875rem; }
+.workshop-tools .field:last-child { grid-column:1/-1; }
+.workshop-tools button { min-height:46px; }
+.workshop-tools input,.workshop-tools select,.set-editor-row select { width:100%; min-width:0; }
+.workshop-tools input { -webkit-appearance:none; appearance:none; }
+.workshop-create { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin:0 0 16px; }
+.workshop-create button { min-height:50px; padding:10px 8px; font-size:.875rem; line-height:1.45; }
+.workshop-list { margin-top:16px; }
+.workshop-product { min-width:0; }
+.workshop-product .product-title { align-items:center; }
+.workshop-product .product-title > div { min-width:0; }
+.workshop-product h4 { overflow-wrap:anywhere; line-height:1.55; }
+.workshop-product .status-badge { display:inline-block; margin-top:7px; }
+.workshop-product > .muted { line-height:1.7; font-size:.875rem; }
+.workshop-product .product-metrics { gap:10px; margin:15px 0 10px; }
+.workshop-product .product-metrics > span { min-width:0; }
+.workshop-quality { display:flex; flex-wrap:wrap; gap:7px 14px; color:#637366; font-size:.8rem; margin:0 0 13px; }
+.workshop-edit { border-top:1px solid var(--line); padding-top:3px; margin-top:12px; }
+.workshop-edit > summary { cursor:pointer; color:var(--forest); font-weight:650; font-size:.875rem; min-height:44px; padding:13px 0; }
+.workshop-edit .field { margin-top:12px; }
+.workshop-edit .caption { line-height:1.7; margin-top:10px; }
+.workshop-buttons { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:12px 0; }
+.workshop-buttons button { min-width:0; min-height:46px; padding:11px 7px; font-size:.875rem; line-height:1.4; }
+.workshop-demo { margin-top:14px; font-size:.875rem; min-height:44px; }
+.workshop-remove { color:var(--danger); padding:14px 0 4px; }
+.workshop-materials { background:#f1efe7; border-radius:12px; padding:11px 13px; margin:12px 0; font-size:.8125rem; line-height:1.8; overflow-wrap:anywhere; }
+.set-components { list-style:none; margin:14px 0; padding:0; border:1px solid var(--line); border-radius:12px; background:#fffefa; }
+.set-components li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 12px; font-size:.875rem; line-height:1.5; }
+.set-components li + li { border-top:1px solid var(--line); }
+.set-components li span { overflow-wrap:anywhere; min-width:0; }
+.set-components li strong { white-space:nowrap; }
+.set-editor-components { display:grid; gap:12px; margin:16px 0; }
+.set-editor-row { display:grid; grid-template-columns:minmax(0,1fr) 76px; gap:10px; border:1px solid var(--line); padding:14px 12px; border-radius:16px; background:var(--paper); }
+.set-editor-row .field { min-width:0; margin:0; font-size:.875rem; }
+.set-editor-row .text-button { grid-column:1/-1; min-height:44px; margin:0; padding:7px; color:#775f50; }
+.set-editor-row select { text-overflow:ellipsis; min-height:46px; padding-right:24px; font-size:.875rem; }
+.workshop-price-field { margin-top:22px; }
+.workshop-practice { margin:22px 0; padding:20px 17px; border:1px solid #d6dfd0; border-radius:20px; background:#edf1e6; }
+.workshop-practice h4 { color:var(--forest-dark); font-size:1.125rem; margin:8px 0 10px; }
+.workshop-practice > p { font-size:.875rem; line-height:1.8; }
+.workshop-practice .field { margin:16px 0 8px; }
+.workshop-practice > button { margin:12px 0 0; min-height:48px; font-size:.875rem; }
+.workshop-practice > .caption { margin-top:10px; font-size:.75rem; }
+.dish-art.dish-set { background:#e7dfc7; }
+.dish-art.dish-set .dish-shape { width:49px; height:30px; border-radius:8px; background:#cfb589; box-shadow:inset 0 0 0 3px #b79668; }
+@media (max-width:380px) {
+  .workshop-segments { gap:3px; }
+  .workshop-segments button { font-size:.8125rem; }
+  .workshop-create { gap:7px; }
+  .workshop-create button { padding:10px 5px; }
+  .set-editor-row { padding:12px 10px; grid-template-columns:minmax(0,1fr) 68px; gap:8px; }
+}

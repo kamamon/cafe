@@ -1,3 +1,5 @@
+import { createMenuWorkshop } from './menu-workshop.js';
+import './menu-workshop.css';
 import { LOCATIONS, SHOP_SIZES, PROPERTY_TYPES, EQUIPMENT_CATALOG, STAFF_ROLES, INGREDIENTS, MENU, SOURCES, MODEL_NOTES, DEFAULT_OPENING_PLAN, quoteOpening } from './economy-data.js';
 
 const money = (n) => `${Number(n)<0?'−':''}¥${Math.abs(Math.round(Number(n)||0)).toLocaleString('ja-JP')}`;
@@ -30,6 +32,7 @@ export function createManagementUI(ctx) {
   const phaseNotice = () => editable() ? '' : '<p class="notice">営業中は条件を変更できません。閉店後に設定できます。</p>';
   const afterHours = () => Number(state().afterHoursMinutes ?? 120);
   const dateLabel = () => state().calendar?.date || state().date || `${state().day}日目`;
+  const workshop = createMenuWorkshop({ ctx, panel, keepScroll, showPractice });
 
   function showOpening(step = 0, reset = false) {
     if (reset) openingPlan = clone(DEFAULT_OPENING_PLAN);
@@ -76,18 +79,11 @@ export function createManagementUI(ctx) {
     panel('month','月次の収支と資金繰り',`<div class="report-heading"><span class="eyebrow">MONTHLY BUSINESS REPORT</span><h3>${esc(m.month)} の経営</h3></div><label class="field">表示する月<select data-report-month>${m.months.map(key=>`<option value="${key}" ${key===m.month?'selected':''}>${key}</option>`).join('')}</select></label><div class="summary-grid">${stat('売上',money(m.revenue))}${stat('営業利益（概算）',money(m.operatingProfit??m.profit))}${stat('会計済み客数',`${num(m.paid??m.served)}人`)}${stat('月末時点の残元金',money(m.loanBalance))}</div><h4 class="section-title">損益 · 発生した収益と費用</h4><div class="ledger">${line('売上',money(m.revenue))}${line('使用・廃棄原価（合計）',money(m.ingredientCost))}${line('うち廃棄・練習原価',money((m.wasteCost||0)+(m.practiceCost||0)),'上の原価に含む内訳')}${line('家賃',money(m.rent))}${line('人件費',money(m.wages))}${line('光熱費・その他',money((m.utilities||0)+(m.other||0)))}${line('広告費',money(m.advertising??m.adCost))}${line('採用・開発・配送費',money((m.hiringFees||0)+(m.research||0)+(m.shipping||0)))}${line('支払利息（発生分）',money(m.interestAccrued))}${line('利息を含む利益',money(m.netProfit),'','ledger-total')}</div><h4 class="section-title">この月の現金の動き</h4><div class="ledger">${line('現金収入',money(m.cashIn))}${line('現金支出',money(m.cashOut),'仕入前払・投資・返済・生活費を含む')}${line('うち元金返済',money(m.loanPrincipalPaid))}${line('うち店主生活費',money(m.ownerDraw))}${line('生活費の引出し不足',money(m.ownerDrawShortfall))}${line('現金増減',money(m.cashChange),'','ledger-total')}</div><h4 class="section-title">現在の資金 · これから払うお金</h4><div class="ledger">${line('現金残高',money(s.cash))}${line('未払費用',money(f.payables))}${line('未払利息',money(s.loan.interestDue))}${line('返済待ち元金',money(s.loan.principalArrears),'残元金に含まれています')}${line('通常の月返済',money(f.monthlyPayment))}${line('在庫の取得原価',money(f.inventoryValue))}${line('未納仕入の前払い残',money(f.prepaidProcurement))}${line('保証金',money(f.deposit),'現金化していない資産')}</div><label class="field" for="ownerDraw">店主の生活費 / 月</label><div class="budget-input-row"><span>¥</span><input id="ownerDraw" type="number" min="0" max="1000000" step="10000" value="${f.ownerDraw}" inputmode="numeric" ${editable()?'':'disabled'}><button class="secondary" data-action="owner-draw" ${editable()?'':'disabled'}>設定</button></div><p class="caption">生活費は利益計算外の引出しです。月末に現金の範囲内で引き出します。家賃・固定費・利息は休業日も発生します。給与は出勤日に計上し、月末に支払います。初月家賃は開業時に前払い済みです。</p><details class="equipment-detail"><summary>これまでの営業</summary><div class="history-list">${(s.history||[]).slice(-31).reverse().map(h=>`<div class="history-row"><span>${esc(h.date||`${h.day}日目`)}</span><span>売上 ${money(h.revenue)}</span><strong>${money(h.operatingProfit??h.profit)}</strong></div>`).join('')||'<p class="caption">まだ営業記録はありません。</p>'}</div></details><p class="accounting-note">税込の簡易管理会計です。税務申告、消費税の精算、税法上の減価償却は再現していません。</p>`);
   }
 
-  function showMenu() {
-    const s=state();
-    panel('menu','メニュー開発と価格',`<div class="report-heading"><span class="eyebrow">MAKE YOUR SIGNATURE</span><h3>おいしさに、値段をつける。</h3></div><p class="muted">価格は注文時に確定します。品質が育つと高い価格も受け入れられやすくなりますが、立地の客層や評判も影響します。</p>${phaseNotice()}<div class="product-list">${MENU.map(item=>{
-      const d=menuDetails(item.id), m=s.menu[item.id];
-      const quality=d.quality??0, acceptance=d.acceptance??d.priceAcceptance??0;
-      return `<section class="product-card"><div class="product-title">${ctx.menuMark(item.id)}<div><span class="eyebrow">${item.station==='coffee'?'DRINK':'FOOD'}</span><h4>${esc(item.name)}</h4><span class="caption">${m.unlocked?`レシピ完成度 ${num(m.recipeLevel,1)}/100 / 販売 ${num(m.salesCount)}食`:`開発 ${num(m.development)}% / 100%で販売開始`}</span></div></div>${m.unlocked?`<div class="product-quality"><span>品質 <b>${num(quality,1)} / 100</b></span>${meter(quality,`${item.name}の品質`)}</div><div class="product-metrics"><span>材料原価 <strong>${money(d.ingredientCost??d.cost)}</strong></span><span>価格受容の目安 <strong>${num(acceptance<=1?acceptance*100:acceptance)}%</strong></span></div><label class="field" for="price-${item.id}">販売価格 / 1食（税込）</label><div class="budget-input-row"><span>¥</span><input id="price-${item.id}" type="number" inputmode="numeric" min="100" max="5000" step="10" value="${m.price}" ${editable()?'':'disabled'}><button class="secondary" data-action="menu-price" data-id="${item.id}" ${editable()?'':'disabled'}>設定</button></div><div class="product-actions"><button class="secondary" data-action="menu-toggle" data-id="${item.id}" ${editable()?'':'disabled'}>${m.enabled?'販売を休止する':'販売を再開する'}</button><button class="secondary" data-action="develop-menu" data-id="${item.id}" ${s.phase==='closed'&&afterHours()>=60?'':'disabled'}>レシピ改良 · 60分</button></div><p class="caption">${m.enabled?'提供中':'販売休止中'} / 納得価格の目安 ${money(d.fairPrice??d.willingPrice)} / 調理可能 ${sim().availableServings(item.id)}食</p>`:`<p class="muted">${esc(item.description)}</p><button class="primary full-width" data-action="develop-menu" data-id="${item.id}" ${s.phase==='closed'&&afterHours()>=60?'':'disabled'}>開発する · 60分 / ${money(item.developmentCost)}</button>`}<p class="caption">1回：60分 ＋ ${money(item.developmentCost)} ＋ 試作2食分の材料。${m.unlocked?'閉店後に改良できます。':'2回の開発で販売開始。材料は先に発注してください。'}</p></section>`;
-    }).join('')}</div><p class="accounting-note">品質・価格受容率はゲーム用のモデル値です。設備の価格だけで味が決まる仕組みにはしていません。</p>`);
-  }
+  function showMenu() { workshop.showMenu(); }
 
   function showPractice() {
     const s=state();
-    panel('practice','閉店後の練習',`<div class="report-heading"><span class="eyebrow">ONE CUP BETTER</span><h3>今日より、少し上手に。</h3></div><div class="after-hours-banner"><strong>残り ${afterHours()}分</strong><span>練習・開発・SNSで共用 / 翌日に120分へ回復</span></div>${s.phase!=='closed'?'<p class="notice">練習は営業を終えてから行えます。営業中の経験でも技能が少しずつ育ちます。</p>':''}<div class="skill-list">${Object.entries(skillNames).map(([id,name])=>`<section class="skill-card"><div><h4>${name}</h4><strong>${num(s.skills[id],1)}<small> / 100</small></strong></div>${meter(s.skills[id],`${name}の熟練度`)}<p>${{coffee:'抽出・ミルク・味の確認を繰り返します。',kitchen:'火加減・段取り・盛りつけを練習します。',service:'注文確認と配膳の段取りを見直します。'}[id]}</p><button class="secondary full-width" data-action="practice" data-id="${id}" ${s.phase==='closed'&&afterHours()>=30?'':'disabled'}>30分練習する${id==='service'?'':' · 材料を使用'}</button></section>`).join('')}</div><p class="caption">練習の上達幅は熟練するほど小さくなります。食材を使う練習は在庫と原価に反映されます。無限に練習して一晩で最高品質にはできません。</p>`);
+    panel('practice','閉店後の練習',`<div class="report-heading"><span class="eyebrow">ONE CUP BETTER</span><h3>今日より、少し上手に。</h3></div><div class="after-hours-banner"><strong>残り ${afterHours()}分</strong><span>練習・開発・SNSで共用 / 翌日に120分へ回復</span></div>${s.phase!=='closed'?'<p class="notice">練習は営業を終えてから行えます。営業中の経験でも技能が少しずつ育ちます。</p>':''}${workshop.practiceSection()}<div class="skill-list">${Object.entries(skillNames).map(([id,name])=>`<section class="skill-card"><div><h4>${name}</h4><strong>${num(s.skills[id],1)}<small> / 100</small></strong></div>${meter(s.skills[id],`${name}の熟練度`)}<p>${{coffee:'抽出・ミルク・味の確認を繰り返します。',kitchen:'火加減・段取り・盛りつけを練習します。',service:'注文確認と配膳の段取りを見直します。'}[id]}</p><button class="secondary full-width" data-action="practice" data-id="${id}" ${s.phase==='closed'&&afterHours()>=30?'':'disabled'}>30分練習する${id==='service'?'':' · 材料を使用'}</button></section>`).join('')}</div><p class="caption">練習の上達幅は熟練するほど小さくなります。食材を使う練習は在庫と原価に反映されます。無限に練習して一晩で最高品質にはできません。</p>`);
   }
 
   function showMarketing() {
@@ -157,6 +153,7 @@ export function createManagementUI(ctx) {
 
   function handleAction(button) {
     const {action,id,tab,step,category}=button.dataset;
+    if(workshop.handleAction(button))return true;
     if(action==='opening-step'){showOpening(Number(step));return true;}
     if(action==='opening-location'){openingPlan.locationId=id;showOpening(0);return true;}
     if(action==='opening-size'){openingPlan.sizeId=id;showOpening(1);return true;}
@@ -200,6 +197,7 @@ export function createManagementUI(ctx) {
   }
 
   function handleChange(target) {
+    if(workshop.handleChange(target))return true;
     if(target.hasAttribute('data-report-month')){selectedMonth=target.value;showMonth();return true;}
     if(target.dataset.opening){
       const key=target.dataset.opening;
@@ -213,5 +211,5 @@ export function createManagementUI(ctx) {
     return false;
   }
 
-  return {showOpening,showManagement,showInventory,showPurchase,showLoan,showStaff,showShop,handleAction,handleChange,resetCart(){cart={};selectedMonth=null;},refresh(){showManagement(currentTab);}};
+  return {showOpening,showManagement,showInventory,showPurchase,showLoan,showStaff,showShop,handleAction,handleChange,resetCart(){cart={};selectedMonth=null;workshop.reset();},refresh(){showManagement(currentTab);}};
 }

@@ -2,24 +2,30 @@ import { CafeSimulation, INGREDIENTS, MENU, SHOP_SIZES } from './simulation.js';
 import { DEFAULT_OPENING_PLAN } from './economy-data.js';
 import { createManagementUI } from './management.js';
 import { createCafeWorld, WORLD_LAYOUT } from './world.js';
+import { createMiniGameUI } from './minigames.js';
+import { getCraftSteps } from './craft-profiles.js';
 
 const $ = (id) => document.getElementById(id);
 const money = (n) => `${Number(n)<0?'−':''}¥${Math.abs(Math.round(Number(n)||0)).toLocaleString('ja-JP')}`;
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-const SAVE_KEY = 'komorebi.cafe.save.v3';
+const SAVE_KEY = 'komorebi.cafe.save.v4';
+const PREVIOUS_SAVE_KEY = 'komorebi.cafe.save.v3';
 const LEGACY_KEYS = ['komorebi.cafe.save.v1','komorebi.cafe.save.v2'];
 let legacySave = null;
 try { legacySave = LEGACY_KEYS.map(key=>localStorage.getItem(key)).find(Boolean)||null; } catch { /* Browser storage can be unavailable. */ }
 const SETTINGS_KEY = 'komorebi.cafe.settings.v1';
-const MENU_BY_ID = Object.fromEntries(MENU.map((m) => [m.id, m]));
+const BASE_MENU_BY_ID = Object.fromEntries(MENU.map((m) => [m.id, m]));
 const PHASE_NAMES = { prep:'開店準備', open:'営業中', closing:'ラストオーダー', closed:'本日の営業終了' };
 const STATUS_NAMES = { arriving:'ご来店', waiting:'注文待ち', ordered:'調理待ち', eating:'お食事中', paying:'お会計', leaving:'お帰り' };
 let settings = { sound:true, quality:'standard', sensitivity:1 };
 let savedGame = null;
 let saveWarningShown = false;
 try {
-  const raw = localStorage.getItem(SAVE_KEY);
-  if (raw) { new CafeSimulation(raw); savedGame = raw; }
+  for (const key of [SAVE_KEY, PREVIOUS_SAVE_KEY]) {
+    const raw = localStorage.getItem(key);
+    if (!raw) continue;
+    try { savedGame = new CafeSimulation(raw).serialize(); break; } catch { /* Keep both originals and try the previous valid model. */ }
+  }
 } catch { savedGame = null; }
 try {
   const preferences = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
@@ -51,12 +57,23 @@ let stick = { x:0, y:0 };
 const keys = new Set();
 const management = createManagementUI({
   getSim:()=>sim, openSheet, closeSheet, act, toast, menuMark, beginGame,
-  hasSave:()=>!!savedGame, updateWorld:()=>world?.update(0,sim.state),
+  hasSave:()=>!!savedGame, updateWorld:syncWorld,
+  openCraftDemo, openCraftPractice, resumeCraftPractice,
 });
+const miniGames = createMiniGameUI();
 const showManagement = (tab='today') => management.showManagement(tab);
 const showInventory = () => management.showInventory();
 const showPurchase = () => management.showPurchase();
 const showOpening = (step=0, reset=false) => management.showOpening(step,reset);
+
+function menuInfo(id) {
+  return sim.getMenu?.(id) || BASE_MENU_BY_ID[id] || { id, name:'商品', station:'kitchen', recipe:{}, craftProfile:'cake' };
+}
+
+function syncWorld() {
+  world?.setMenuCatalog?.(sim.getMenuCatalog?.() || MENU);
+  world?.update(0,sim.state);
+}
 
 function toast(message, good = true) {
   const node = $('toast');
@@ -103,7 +120,7 @@ function act(result, kind = 'tap') {
   if (!result) return false;
   toast(result.message || (result.ok ? '完了しました' : '今は操作できません'), result.ok);
   sound(result.ok ? kind : 'error');
-  if (result.ok) save();
+  if (result.ok) { save(); syncWorld(); }
   renderHUD();
   return result.ok;
 }
@@ -114,6 +131,7 @@ function stopInput() {
 }
 
 function openSheet(title, html, kind = 'generic') {
+  if (miniGames.isOpen()) return;
   stopInput();
   sheetKind = kind;
   $('sheetTitle').textContent = title;
@@ -136,9 +154,112 @@ function closeSheet() {
 }
 
 function menuMark(id) {
-  const m = MENU_BY_ID[id];
+  const m = menuInfo(id);
   const marks = {coffee:'COFFEE',latte:'LATTE',matcha:'MATCHA',toast:'TOAST',sandwich:'SAND',cake:'CAKE'};
-  return `<span class="dish-art dish-${esc(id)}" aria-hidden="true"><span class="dish-shape"></span><small>${marks[id] || esc(m?.station === 'coffee' ? 'DRINK' : 'FOOD')}</small></span>`;
+  const profileArt = {latte:'latte',iced_latte:'latte',cappuccino:'latte',flat_white:'latte',milk_tea:'latte',milk:'latte',matcha:'matcha',toast:'toast',french_toast:'toast',sandwich:'sandwich',cake:'cake',yogurt:'cake',salad:'sandwich'};
+  const visual = m.baseMenuId || profileArt[m.craftProfile] || (m.station==='coffee'?'coffee':'sandwich');
+  const kind = m.components?.length ? 'SET' : m.station === 'coffee' ? 'DRINK' : 'FOOD';
+  return `<span class="dish-art dish-${esc(visual)}" aria-hidden="true"><span class="dish-shape"></span><small>${marks[id] || kind}</small></span>`;
+}
+
+function finishFocusedTask() {
+  stopInput(); lastFrame = performance.now();
+  syncWorld(); renderHUD();
+}
+
+function openCraftDemo(id) {
+  const item = menuInfo(id);
+  if (item.components?.length) {
+    openSheet('セットの作り方', `<p class="muted">中の商品をそれぞれの設備で作り、そろえてから配膳します。体験したい商品を選んでください。</p><div class="sheet-actions">${item.components.map(c => `<button class="secondary" data-action="craft-demo" data-id="${esc(c.menuId)}">${esc(menuInfo(c.menuId).name)}の操作を体験</button>`).join('')}</div>`, 'craft-demo');
+    return;
+  }
+  closeSheet();
+  miniGames.open({
+    profileId:item.craftProfile, menuName:item.name, quantity:1, mode:'demo',
+    onComplete:()=>({ok:true}),
+    onClose:()=>{ finishFocusedTask(); showManagement('menu'); },
+  });
+}
+
+function startManualCooking(id, quantity, customerId, preparationId) {
+  if (!act(sim.beginCraft(id, quantity, customerId, preparationId))) return;
+  resumeCraft(menuInfo(id).station);
+}
+
+function resumeCraft(station) {
+  const job = sim.getActiveCraft(station);
+  if (!job) { toast('再開する調理はありません。', false); return; }
+  const item = menuInfo(job.menuId);
+  closeSheet();
+  miniGames.open({
+    profileId:job.craft.profileId || item.craftProfile, menuName:item.name,
+    quantity:job.quantity, stepIndex:job.craft.stepIndex, results:job.craft.results, mode:'craft',
+    onStep:({stepId,score})=>{
+      const response = sim.submitCraftStep(station,stepId,score);
+      if (response.ok) { save(); renderHUD(); }
+      return response;
+    },
+    onComplete:({score})=>{
+      save(); sound('ready');
+      return {ok:true,message:`工程評価 ${Math.round(score)}点。完成品を台から受け取って配膳しましょう。`};
+    },
+    onClose:({completed}={})=>{
+      finishFocusedTask();
+      toast(completed ? `${item.name}が完成。目の前の台から受け取れます。` : '工程を保存しました。同じ設備の「調理を再開」から続けられます。');
+      if (!completed && sim.getActiveCraft(station)) showCooking(station);
+    },
+  });
+}
+
+function openCraftPractice(id) {
+  if (sim.state.craftPractice) {
+    if (sim.state.craftPractice.menuId === id) return resumeCraftPractice();
+    toast('取り組み中の練習を終えてから、別の商品を練習できます。',false); return;
+  }
+  if (act(sim.beginCraftPractice(id))) resumeCraftPractice();
+}
+
+function resumeCraftPractice() {
+  const job = sim.state.craftPractice;
+  if (!job) { toast('再開する練習はありません。',false); return; }
+  const item = menuInfo(job.menuId);
+  closeSheet();
+  miniGames.open({
+    profileId:job.craft.profileId || item.craftProfile, menuName:item.name, quantity:1,
+    stepIndex:job.craft.stepIndex, results:job.craft.results, mode:'practice',
+    onStep:({stepId,score})=>{
+      const response=sim.submitCraftPracticeStep(stepId,score);
+      if (response.ok) { save(); renderHUD(); }
+      return response;
+    },
+    onComplete:({score})=>{ save();sound('ready');return {ok:true,message:`工程評価 ${Math.round(score)}点。練習の成果を熟練度に反映しました。`}; },
+    onClose:()=>{ finishFocusedTask(); showManagement('practice'); },
+  });
+}
+
+function openServiceTask(kind, targetId) {
+  let context={}, name='テーブルの片づけ';
+  if (kind==='checkout') {
+    const customer=sim.state.customers.find(c=>c.id===targetId && c.status==='paying');
+    if (!customer) { toast('このお客さまのお会計は完了しています。',false); return; }
+    const amount=customer.amount;
+    const tender=amount<=1000?1000:amount<=5000?5000:Math.ceil(amount/10000)*10000;
+    context={amount,tender}; name=`テーブル${customer.table}のお会計`;
+  } else {
+    if (!sim.state.dirtyTables.includes(targetId)) { toast('このテーブルはきれいです。',false);return; }
+    if (sim.state.elapsed<sim.state.cleaningReadyAt) { toast('洗い場で前の食器を片づけています。少し待ってから取りかかりましょう。',false);return; }
+    name=`テーブル${targetId}の片づけ`;
+  }
+  closeSheet();
+  miniGames.open({
+    profileId:kind, menuName:name, mode:'service', context,
+    onComplete:({score})=>{
+      const response=sim.completeServiceTask(kind,targetId,score);
+      act(response,kind==='checkout'?'cash':'ready');
+      return response;
+    },
+    onClose:()=>{ finishFocusedTask(); if(kind==='checkout')showRegister(); },
+  });
 }
 
 function phaseAction() {
@@ -169,6 +290,7 @@ function beginGame(resume = false, openingPlan = DEFAULT_OPENING_PLAN) {
     if (sim.state.phase === 'closed') showManagement('summary');
   }
   save(); renderHUD();
+  syncWorld();
 }
 
 function orderCards(full = false) {
@@ -178,7 +300,7 @@ function orderCards(full = false) {
   const shown=full?customers:[...customers].sort((a,b)=>priority[a.status]-priority[b.status]).slice(0,2);
   const cards=shown.map((c) => {
     const known = !['arriving','waiting'].includes(c.status);
-    const menu = MENU_BY_ID[c.menuId];
+    const menu = menuInfo(c.menuId);
     const waiting = ['waiting','ordered'].includes(c.status);
     const percent = Math.max(0, Math.min(100, (c.waitRemaining / c.waitTotal) * 100));
     return `<button class="order-card ${c.status === 'paying' ? 'is-paying' : ''}" data-action="focus" data-id="table-${c.table}" aria-label="テーブル${c.table}に視線を向ける"><div class="order-card-top"><span class="table-number">T${c.table}</span><span class="order-status status-${c.status}">${STATUS_NAMES[c.status]}</span>${full ? `<span class="caption">${esc(c.name)} / ${c.quantity||1}名</span>` : ''}</div><strong>${known ? `${esc(menu?.name || 'お料理')} ×${c.quantity||1}` : c.status === 'arriving' ? 'いらっしゃいませ' : 'ご注文を伺う'}</strong>${waiting ? `<div class="progress-track patience" aria-label="お客様の待ち時間"><span class="progress-fill ${percent < 25 ? 'is-low' : ''}" style="width:${percent.toFixed(0)}%"></span></div>` : ''}${full && known ? `<span class="caption">${money((c.unitPrice??c.price??menu?.price)*(c.quantity||1))} · ${c.status === 'paying' ? 'レジで会計してください' : c.status === 'ordered' ? '商品を作って席へお届け' : 'タップでテーブルの方を向く'}</span>` : ''}</button>`;
@@ -195,6 +317,8 @@ function tutorialText() {
     return c ? `トレーの商品をテーブル${c.table}へ。席に近づいて「配膳する」。` : 'トレーに商品があります。注文を確認するかシンクで片づけましょう。';
   }
   if (Object.values(s.jobs).some((j) => j?.ready)) return 'お料理が完成しました。作った台へ戻って受け取りましょう。';
+  if (s.customers.some(c=>c.status==='ordered'&&sim.getOrderProgress(c.id)?.readyToAssemble)) return 'セットの中身がそろいました。ドリンク台か調理台でトレーにまとめましょう。';
+  if (Object.values(s.jobs).some(j=>j?.mode==='manual'&&!j.ready)) return '中断した調理があります。同じ設備の「調理を再開」で続けられます。';
   if (s.customers.some((c) => c.status === 'paying')) return 'お会計のお客さまがいます。カウンターのレジへ。';
   if (s.customers.some((c) => c.status === 'ordered')) return '注文を確認して、左側のドリンク台か調理台で作りましょう。';
   if (s.customers.some((c) => c.status === 'waiting')) return 'お客さまの席へ近づき、中央の点を向けて注文を受けましょう。';
@@ -230,7 +354,7 @@ function renderHUD() {
   const orderMarkup = orderCards();
   if (orderMarkup !== currentOrderMarkup) { $('orderList').innerHTML = orderMarkup; currentOrderMarkup = orderMarkup; }
   $('handInfo').hidden = !s.hand;
-  if (s.hand) $('handInfo').innerHTML = `<span class="held-dot"></span><span>トレー</span><strong>${esc(MENU_BY_ID[s.hand.menuId]?.name || '商品')} ×${s.hand.quantity||1}</strong>`;
+  if (s.hand) $('handInfo').innerHTML = `<span class="held-dot"></span><span>トレー</span><strong>${esc(menuInfo(s.hand.menuId)?.name || '商品')} ×${s.hand.quantity||1}</strong>`;
   $('soundButton').classList.toggle('is-muted', !settings.sound);
   $('soundButton').setAttribute('aria-label', settings.sound ? '効果音をオフにする' : '効果音をオンにする');
   $('soundButton').setAttribute('aria-pressed', String(settings.sound));
@@ -249,14 +373,19 @@ function targetInfo(t) {
     if (!c) return s.dirtyTables.includes(t.tableId) ? { name:`テーブル ${t.tableId}`,hint:'食器を片づけて次のお客さまを迎える',action:'片づける' } : { name:`テーブル ${t.tableId}`,hint:'お客さまを迎える準備ができています',action:'空席',disabled:true };
     if (c.status === 'arriving') return {name:`テーブル ${t.tableId}`, hint:`${c.name}さんが席へ向かっています`, action:'お席へご案内中',disabled:true};
     if (c.status === 'waiting') return {name:`テーブル ${t.tableId} · ${c.name}さん`,hint:'「注文を受ける」でご希望を伺います',action:'注文を受ける'};
-    if (c.status === 'ordered') return {name:`テーブル ${t.tableId}`, hint:`ご注文：${MENU_BY_ID[c.menuId]?.name} ×${c.quantity||1}`,action:s.hand && (!s.hand.customerId||s.hand.customerId===c.id) ? '配膳する' : '注文を確認'};
+    if (c.status === 'ordered') return {name:`テーブル ${t.tableId}`, hint:`ご注文：${menuInfo(c.menuId)?.name} ×${c.quantity||1}`,action:s.hand && (!s.hand.customerId||s.hand.customerId===c.id) ? '配膳する' : '注文を確認'};
     if (c.status === 'eating') return {name:`テーブル ${t.tableId}`,hint:'ゆっくりくつろいでいただいています',action:'お食事中',disabled:true};
     if (c.status === 'paying') return {name:`テーブル ${t.tableId}`,hint:'お会計の準備ができました。レジへ向かいましょう',action:'レジの方を向く'};
   }
   if (t.type === 'coffee' || t.type === 'kitchen') {
     const job = s.jobs[t.type];
-    if (job?.ready) return {name:t.label, hint:`${MENU_BY_ID[job.menuId]?.name}ができました`,action:'トレーにのせる'};
-    if (job) return {name:t.label,hint:`${MENU_BY_ID[job.menuId]?.name} · あと${Math.ceil(job.remaining)}秒`,action:'調理中',disabled:true};
+    if (job?.ready) return {name:t.label, hint:`${menuInfo(job.menuId)?.name}ができました`,action:'トレーにのせる'};
+    if (job?.mode==='manual') {
+      const steps=getCraftSteps(job.craft?.profileId || menuInfo(job.menuId).craftProfile);
+      return {name:t.label,hint:`${menuInfo(job.menuId).name} · 工程 ${(job.craft?.stepIndex||0)+1}/${steps.length}`,action:'調理を再開'};
+    }
+    if (job) return {name:t.label,hint:`${menuInfo(job.menuId)?.name} · あと${Math.ceil(job.remaining)}秒`,action:'調理中',disabled:true};
+    if (s.customers.some(c=>c.status==='ordered'&&sim.getOrderProgress(c.id)?.readyToAssemble)) return {name:t.label,hint:'仕上がったセットをトレーにまとめられます。',action:'セットをまとめる'};
     return {name:t.label,hint:t.type === 'coffee' ? '豆を挽いて、一杯ずつ丁寧に。' : '焼きたての軽食と、手作りのおやつ。',action:'メニューを選ぶ'};
   }
   if (t.type === 'register') { const count = s.customers.filter(c=>c.status==='paying').length; return {name:'レジ',hint:count ? `${count}組のお会計をお待ちしています` : '売上とお会計を確認できます',action:count?'お会計する':'レジを確認'}; }
@@ -279,50 +408,65 @@ function updateInteraction() {
 }
 
 function interact() {
-  if (!started || sheetKind) return;
+  if (!started || sheetKind || miniGames.isOpen()) return;
   const t = world.getTarget();
   if (!t) return;
   const s = sim.state;
   if (t.type === 'table') {
     const c = s.customers.find((c) => c.table === t.tableId && c.status !== 'leaving');
-    if (!c) { if (s.dirtyTables.includes(t.tableId)) act(sim.cleanTable(t.tableId)); return; }
+    if (!c) { if (s.dirtyTables.includes(t.tableId)) openServiceTask('clean',t.tableId); return; }
     if (c.status === 'waiting') {
-      if (act(sim.takeOrder(c.id), 'arrive')) { toast(`テーブル${c.table}：${MENU_BY_ID[c.menuId]?.name}を${c.quantity||1}点お願いします。`); }
+      if (act(sim.takeOrder(c.id), 'arrive')) { toast(`テーブル${c.table}：${menuInfo(c.menuId)?.name}を${c.quantity||1}点お願いします。`); }
     } else if (c.status === 'ordered') {
       if (s.hand && (!s.hand.customerId||s.hand.customerId===c.id)) act(sim.serve(c.id), 'ready');
       else showOrderDetail(c.id);
     } else if (c.status === 'paying') { world.focus('register'); toast('カウンターのレジへ移動してお会計してください。'); }
   } else if (t.type === 'coffee' || t.type === 'kitchen') {
     if (s.jobs[t.type]?.ready) act(sim.collectDish(t.type), 'ready');
+    else if (s.jobs[t.type]?.mode==='manual') resumeCraft(t.type);
     else if (!s.jobs[t.type]) showCooking(t.type);
   } else if (t.type === 'register') showRegister();
   else if (t.type === 'storage') showInventory();
-  else if (t.type === 'sink' && s.hand) openSheet('トレーを片づける', `<p>${esc(MENU_BY_ID[s.hand.menuId]?.name)}を廃棄します。使用した材料は戻りません。</p><div class="sheet-actions"><button class="secondary" data-action="close">戻る</button><button class="danger" data-action="discard">廃棄する</button></div>`, 'discard');
+  else if (t.type === 'sink' && s.hand) openSheet('トレーを片づける', `<p>${esc(menuInfo(s.hand.menuId)?.name)}を廃棄します。使用した材料は戻りません。</p><div class="sheet-actions"><button class="secondary" data-action="close">戻る</button><button class="danger" data-action="discard">廃棄する</button></div>`, 'discard');
   else if (t.type === 'door') phaseAction();
+}
+
+const preparationLabels = {pending:'未着手',cooking:'調理中',ready:'受け取り待ち',staged:'仕上げ台に用意済み',tray:'トレーに用意済み'};
+
+function orderProgressMarkup(customer) {
+  const item=menuInfo(customer.menuId), progress=sim.getOrderProgress(customer.id);
+  if (!item.components?.length || !progress) return '';
+  return `<section class="set-progress"><h4>セットの準備 · ${progress.collected || 0} / ${progress.total || progress.components.length}</h4><div class="set-components">${progress.components.map(part=>`<div class="set-component"><span><strong>${esc(part.name || menuInfo(part.menuId).name)} ×${part.quantity}</strong><small>${part.station==='coffee'?'ドリンク台':'調理台'}</small></span><span class="status-badge ${part.status==='staged'||part.status==='tray'?'is-ready':''}">${preparationLabels[part.status] || '未着手'}</span></div>`).join('')}</div><p class="caption">中の商品をすべて調理・受け取りして、1組分のトレーにまとめます。</p></section>`;
 }
 
 function showOrderDetail(id) {
   const c=sim.state.customers.find(c=>c.id===id); if(!c)return;
-  const m=MENU_BY_ID[c.menuId], quantity=c.quantity||1;
+  const m=menuInfo(c.menuId), quantity=c.quantity||1;
   const needed=Object.entries(m.recipe).map(([key,amount])=>`${INGREDIENTS[key].name} ${amount*quantity}${INGREDIENTS[key].unit}`).join(' / ');
-  openSheet(`テーブル ${c.table} のご注文`, `<div class="order-detail">${menuMark(m.id)}<span class="eyebrow">${esc(c.name)}さん / ${quantity}名</span><h3>${esc(m.name)} ×${quantity}</h3><p class="muted">${esc(m.description)}</p><strong class="amount">${money(c.amount??c.unitPrice*quantity)}</strong><p class="caption">材料：${esc(needed)}</p><p>人数分をまとめて作り、トレーでこの席へお届けします。</p></div><div class="sheet-actions"><button class="primary" data-action="focus" data-id="${m.station}">${m.station==='coffee'?'ドリンク台':'調理台'}の方を向く</button>${sim.availableServings(m.id)<quantity?`<button class="secondary" data-action="decline" data-id="${c.id}">品切れをお伝えする</button>`:''}</div>`, 'order');
+  const parts=sim.getOrderProgress(c.id)?.components || [{station:m.station}];
+  const stations=[...new Set(parts.map(part=>part.station))];
+  openSheet(`テーブル ${c.table} のご注文`, `<div class="order-detail">${menuMark(m.id)}<span class="eyebrow">${esc(c.name)}さん / ${quantity}名</span><h3>${esc(m.name)} ×${quantity}</h3><p class="muted">${esc(m.description)}</p><strong class="amount">${money(c.amount??c.unitPrice*quantity)}</strong><p class="caption">材料：${esc(needed)}</p><p>${m.components?.length?'ドリンクと料理をそれぞれ作り、すべてそろえて配膳します。':'材料を量り、工程を操作して人数分を仕上げましょう。'}</p></div>${orderProgressMarkup(c)}<div class="sheet-actions">${stations.map(station=>`<button class="primary" data-action="focus" data-id="${station}">${station==='coffee'?'ドリンク台':'調理台'}の方を向く</button>`).join('')}${sim.availableServings(m.id)<quantity&&!parts.some(part=>part.status!=='pending')?`<button class="secondary" data-action="decline" data-id="${c.id}">品切れをお伝えする</button>`:''}</div>`, 'order');
 }
 
 function showCooking(station) {
-  const s=sim.state, orders=s.customers.filter(c=>c.status==='ordered'&&MENU_BY_ID[c.menuId].station===station);
-  const ongoing=new Set(Object.values(s.jobs).filter(Boolean).map(j=>j.customerId));
-  if(s.hand?.customerId)ongoing.add(s.hand.customerId);
-  const pending=orders.filter(c=>!ongoing.has(c.id));
-  const html=pending.map(c=>{
-    const m=MENU_BY_ID[c.menuId], quantity=c.quantity||1, count=sim.availableServings(m.id);
-    return `<button class="menu-card is-requested" data-action="cook" data-id="${m.id}" data-customer="${c.id}" data-quantity="${quantity}" ${count<quantity?'disabled':''}>${menuMark(m.id)}<div class="menu-card-content"><span class="status-badge">T${c.table} / ${quantity}名のご注文</span><strong>${esc(m.name)} ×${quantity}</strong><span class="muted">${esc(m.description)}</span><div class="menu-card-meta"><span>${money(c.amount??c.unitPrice*quantity)}</span><span>${Math.ceil(sim.getCookingDuration(m.id,quantity))}秒 / ${count<quantity?'材料不足':'調理する'}</span></div></div></button>`;
+  const s=sim.state, job=s.jobs[station];
+  const pending=sim.getPendingPreparations(station);
+  const assembled=s.customers.filter(c=>c.status==='ordered'&&sim.getOrderProgress(c.id)?.readyToAssemble);
+  const assembly=assembled.map(c=>`<section class="assembled-order"><span class="status-badge">T${c.table} / ${c.quantity}名</span><h3>${esc(menuInfo(c.menuId).name)}</h3>${orderProgressMarkup(c)}<button class="primary full-width" data-action="assemble-order" data-id="${c.id}" ${s.hand?'disabled':''}>${s.hand?'先に手持ちのトレーを配膳':'セットをトレーにまとめる'}</button></section>`).join('');
+  const current=job?`<section class="current-preparation"><span class="eyebrow">この設備の作業</span><h3>${esc(menuInfo(job.menuId).name)} ×${job.quantity}</h3>${job.ready?`<button class="primary full-width" data-action="collect-dish" data-id="${station}">完成品を受け取る</button>`:job.mode==='manual'?`<button class="primary full-width" data-action="resume-craft" data-id="${station}">調理を再開する · 工程 ${(job.craft?.stepIndex||0)+1}</button><button class="text-button full-width" data-action="cancel-craft-confirm" data-id="${station}">この仕込みを中止する</button>`:`<p>調理中 · あと${Math.ceil(job.remaining)}秒</p>`}</section>`:'';
+  const html=pending.map(part=>{
+    const m=menuInfo(part.menuId), count=sim.availableServings(m.id);
+    const c=s.customers.find(c=>c.id===part.customerId);
+    const isSet=menuInfo(c?.menuId).components?.length;
+    const steps=getCraftSteps(m.craftProfile);
+    return `<button class="menu-card is-requested" data-action="cook" data-id="${m.id}" data-customer="${part.customerId}" data-preparation="${esc(part.preparationId || '')}" data-quantity="${part.quantity}" ${job||count<part.quantity?'disabled':''}>${menuMark(m.id)}<div class="menu-card-content"><span class="status-badge">T${part.table || c?.table} / ${c?.quantity || 1}名のご注文</span><strong>${esc(m.name)} ×${part.quantity}</strong>${isSet?`<span class="caption">${esc(menuInfo(c.menuId).name)}の一品</span>`:''}<span class="muted">${esc(m.description)}</span><div class="menu-card-meta"><span>${steps.length}工程を操作</span><span>${count<part.quantity?'材料不足':job?'設備を使用中':'つくり始める'}</span></div></div></button>`;
   }).join('');
-  openSheet(station==='coffee'?'ドリンクを作る':'お料理を作る', `<p class="muted">注文を選ぶと人数分の材料を使います。完成後に同じ台で受け取り、席へ運びましょう。</p>${s.staff.shift.kitchen && s.minute < 540+s.staff.shiftHours.kitchen*60?`<p class="staff-notice">キッチンのバイト ${s.staff.shift.kitchen}人が出勤。勤務時間中は調理を補助します。</p>`:''}<div class="menu-grid">${html||'<div class="empty-state"><p>この設備の未着手の注文はありません。</p><span class="caption">お客さまの席で注文を受けましょう。</span></div>'}</div><p class="caption">トレーには1組の注文をまとめてのせます。調理中も別の設備を使えます。</p>`, `cooking-${station}`);
+  openSheet(station==='coffee'?'ドリンクを作る':'お料理を作る', `<p class="muted">注文を選ぶと人数分の材料を使います。工程の出来栄えが品質に反映されます。中断した工程は同じ設備から再開できます。</p>${current}${assembly}${s.staff.shift.kitchen && s.minute < 540+s.staff.shiftHours.kitchen*60?`<p class="staff-notice">キッチンのバイト ${s.staff.shift.kitchen}人が出勤。未着手の注文を調理します。</p>`:''}<div class="menu-grid">${html||(!job&&!assembly?'<div class="empty-state"><p>この設備の未着手の注文はありません。</p><span class="caption">お客さまの席で注文を受けましょう。</span></div>':'')}</div><p class="caption">作業に集中している間は店内の時間が止まります。セットは商品ごとに作り、完成品を同じ台で受け取ってそろえます。</p>`, `cooking-${station}`);
 }
 
 function showRegister() {
   const customers=sim.state.customers.filter(c=>c.status==='paying');
-  openSheet('お会計', `<div class="register-total"><span class="eyebrow">TODAY’S SALES</span><strong>${money(sim.state.totals.revenue)}</strong><span class="muted">本日の会計済み売上</span></div>${customers.length?customers.map(c=>`<div class="checkout-row"><div><span class="status-badge">TABLE ${c.table} / ${c.quantity||1}名</span><h3>${esc(c.name)}さん</h3><p class="muted">${esc(MENU_BY_ID[c.menuId].name)} ×${c.quantity||1}</p></div><button class="primary" data-action="checkout" data-id="${c.id}">${money(c.amount??c.unitPrice*(c.quantity||1))} を会計</button></div>`).join(''):'<div class="empty-state"><p>お会計待ちのお客さまはいません。</p><span class="caption">お食事が終わると、こちらで会計できます。</span></div>'}`, 'register');
+  openSheet('お会計', `<div class="register-total"><span class="eyebrow">TODAY’S SALES</span><strong>${money(sim.state.totals.revenue)}</strong><span class="muted">本日の会計済み売上</span></div>${customers.length?customers.map(c=>`<div class="checkout-row"><div><span class="status-badge">TABLE ${c.table} / ${c.quantity||1}名</span><h3>${esc(c.name)}さん</h3><p class="muted">${esc(menuInfo(c.menuId).name)} ×${c.quantity||1}</p></div><button class="primary" data-action="checkout" data-id="${c.id}">${money(c.amount??c.unitPrice*(c.quantity||1))} を会計</button></div>`).join(''):'<div class="empty-state"><p>お会計待ちのお客さまはいません。</p><span class="caption">お食事が終わると、こちらで会計できます。</span></div>'}`, 'register');
 }
 
 function showCloseConfirm() {
@@ -331,7 +475,7 @@ function showCloseConfirm() {
 }
 
 function showHelp() {
-  openSheet('お店のしごと', `<div class="help-steps"><div><span class="step-number">1</span><section><h3>注文を伺う</h3><p>テーブルに近づき、中央の点をお客さまへ。「注文を受ける」でオーダーが入ります。</p></section></div><div><span class="step-number">2</span><section><h3>作って、お届け</h3><p>左側のドリンク台・調理台でメニューを選び、完成後に受け取り。トレーにのせて席へ配膳します。</p></section></div><div><span class="step-number">3</span><section><h3>会計と片づけ</h3><p>お食事が終わったらレジで会計。お帰りの後はテーブルの食器を片づけます。</p></section></div><div><span class="step-number">4</span><section><h3>返済と、明日の準備</h3><p>閉店後は利益・現金・在庫・返済予定を確認します。通常発注は月1回。生鮮品は分納され、不足分は緊急便で追加できます。家賃・給与・ローンは月末に支払います。</p></section></div><div><span class="step-number">5</span><section><h3>店舗を育てる</h3><p>「経営」の「バイト」でホールやキッチンを雇えます。時給と勤務時間に応じた人件費がかかります。商品開発・価格設定・練習・SNS集客にも取り組み、利益を残して店舗と設備へ投資しましょう。</p></section></div></div><div class="control-guide"><h3>操作方法</h3><p>スマホ：左スティックで移動 / 画面をスワイプして見回す / 操作ボタンをタップ</p><p>PC：W A S D または矢印で移動 / ドラッグで視点変更 / Eで操作 / Escで一時停止</p><p class="caption">注文カードをタップすると、その席の方を向きます。管理画面を開いている間と、アプリを離れている間は時間が止まります。</p></div><button class="secondary full-width" data-action="map">店内マップを見る</button>`, 'help');
+  openSheet('お店のしごと', `<div class="help-steps"><div><span class="step-number">1</span><section><h3>注文を伺う</h3><p>テーブルに近づき、中央の点をお客さまへ。「注文を受ける」でオーダーが入ります。</p></section></div><div><span class="step-number">2</span><section><h3>作って、お届け</h3><p>ドリンク台・調理台で注文を選び、計量・抽出・焼き加減などの工程を操作。出来栄えが品質に反映されます。セットは中の商品をそれぞれ受け取り、そろえて配膳します。</p></section></div><div><span class="step-number">3</span><section><h3>会計と片づけ</h3><p>食後はレジで代金とおつりを確認。退店後はテーブルの汚れを拭き取り、次のお客さまを迎えます。</p></section></div><div><span class="step-number">4</span><section><h3>返済と、明日の準備</h3><p>閉店後は利益・現金・在庫・返済予定を確認します。通常発注は月1回。生鮮品は分納され、不足分は緊急便で追加できます。家賃・給与・ローンは月末に支払います。</p></section></div><div><span class="step-number">5</span><section><h3>店舗を育てる</h3><p>「経営」の「バイト」でホールやキッチンを雇えます。時給と勤務時間に応じた人件費がかかります。24種類のレシピを開発し、名前と価格を決めたオリジナル商品や2〜3種類を組み合わせたセットも作れます。閉店後の調理練習は材料と30分を使い、無料の操作体験では経営データは変わりません。</p></section></div></div><div class="control-guide"><h3>操作方法</h3><p>スマホ：左スティックで移動 / 画面をスワイプして見回す / 操作ボタンをタップ</p><p>PC：W A S D または矢印で移動 / ドラッグで視点変更 / Eで操作 / Escで一時停止</p><p class="caption">注文カードをタップすると、その席の方を向きます。管理画面とミニゲームを開いている間、アプリを離れている間は店内の時間が止まります。ミニゲームを中断しても受理済みの工程は保存されます。</p></div><button class="secondary full-width" data-action="map">店内マップを見る</button>`, 'help');
 }
 
 function showMap() {
@@ -359,14 +503,23 @@ function exportSave() {
 }
 
 document.addEventListener('click', (event) => {
+  if (miniGames.isOpen()) return;
   const button=event.target.closest('[data-action]');
   if (!button || button.disabled) return;
   const {action,id,tab}=button.dataset;
   if (management.handleAction(button)) return;
   if (action==='close') closeSheet();
   else if(action==='focus') {closeSheet();navigationId=id;world.focus(id);toast(id.startsWith('table-')?`テーブル${id.slice(6)}の方を向きました。左スティックで近づきましょう。`:'設備の方を向きました。左スティックで近づきましょう。');}
-  else if(action==='cook') { if (act(sim.startCooking(id,Number(button.dataset.quantity)||null,button.dataset.customer||null))) closeSheet(); }
-  else if(action==='checkout') { if (act(sim.checkout(id),'cash')) showRegister(); }
+  else if(action==='cook') startManualCooking(id,Number(button.dataset.quantity)||null,button.dataset.customer||null,button.dataset.preparation||null);
+  else if(action==='resume-craft') resumeCraft(id);
+  else if(action==='cancel-craft-confirm') {
+    openSheet('調理を中止する',`<p>この仕込みを廃棄します。使った材料は戻りません。注文は残るため、材料があれば最初から作り直せます。</p><div class="sheet-actions"><button class="danger" data-action="cancel-craft" data-id="${esc(id)}">仕込みを廃棄する</button><button class="secondary" data-action="show-cooking" data-id="${esc(id)}">調理の画面に戻る</button></div>`,'cancel-craft');
+  }
+  else if(action==='cancel-craft') {if(act(sim.cancelCraft(id)))showCooking(id);}
+  else if(action==='show-cooking') showCooking(id);
+  else if(action==='collect-dish') {if(act(sim.collectDish(id),'ready'))closeSheet();}
+  else if(action==='assemble-order') {if(act(sim.assembleOrder(id),'ready'))closeSheet();}
+  else if(action==='checkout') openServiceTask('checkout',id);
   else if(action==='decline') { if(act(sim.declineOrder(id)))closeSheet(); }
   else if(action==='discard') {act(sim.discardHand());closeSheet();}
   else if(action==='next-day') {if(act(sim.nextDay(),'arrive')){management.resetCart();showManagement('today');toast(`おはようございます。${sim.state.date}。納品と在庫を確認しましょう。`);}}
@@ -384,6 +537,7 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('change', async(event)=>{
+  if (miniGames.isOpen()) return;
   if(management.handleChange(event.target))return;
   if(event.target.id==='qualitySelect'){settings.quality=event.target.value;world.setQuality(settings.quality);save();}
   if(event.target.id==='sensitivityInput'){settings.sensitivity=Number(event.target.value);save();}
@@ -392,9 +546,9 @@ document.addEventListener('change', async(event)=>{
       const file=event.target.files[0];if(file.size>1000000)throw new Error('too big');
       const raw=await file.text();
       const parsed=JSON.parse(raw);
-      if(parsed.version!==3) { toast('旧モデルのセーブは読み込めません。価格と会計の仕組みが変わったため、新しい開業が必要です。現在のお店は変更していません。',false);return; }
+      if(![3,4].includes(parsed.version)) { toast('旧モデルのセーブは読み込めません。価格と会計の仕組みが変わったため、新しい開業が必要です。現在のお店は変更していません。',false);return; }
       const candidate=new CafeSimulation(raw);
-      sim=candidate;started=true;management.resetCart();navigationId=null;readyStations=new Set();previousCustomers=new Set(sim.state.customers.map(c=>c.id));previousPhase=sim.state.phase;Object.assign(world.player,WORLD_LAYOUT.start);$('introOverlay').hidden=true;closeSheet();world.update(0,sim.state);save();renderHUD();toast('セーブデータを読み込みました。');
+      sim=candidate;started=true;management.resetCart();navigationId=null;readyStations=new Set();previousCustomers=new Set(sim.state.customers.map(c=>c.id));previousPhase=sim.state.phase;Object.assign(world.player,WORLD_LAYOUT.start);$('introOverlay').hidden=true;closeSheet();syncWorld();save();renderHUD();toast('セーブデータを読み込みました。');
     }catch{toast('このセーブファイルは読み込めません。現在のお店は変更していません。',false);}
   }
 });
@@ -404,7 +558,7 @@ $('startButton').addEventListener('click',()=>{
 });
 $('continueButton').hidden=!savedGame;
 if(savedGame)$('startButton').textContent='新しくはじめる';
-if(legacySave){const note=document.createElement('div');note.className='legacy-save-notice';note.innerHTML='<p>旧モデルのセーブを保管しています。経営モデルの更新後は新しく開業してください。</p><button class="text-button" data-action="export-legacy">旧セーブを書き出す</button>';$('introOverlay').querySelector('.intro-actions').after(note);}
+if(legacySave){const note=document.createElement('div');note.className='legacy-save-notice';note.innerHTML='<p>'+ (savedGame?'初期版のセーブも別に保管しています。現在のお店は「つづきから遊ぶ」で再開できます。':'初期版のセーブを保管しています。新しい経営モデルで開業してください。') +'</p><button class="text-button" data-action="export-legacy">旧セーブを書き出す</button>';$('introOverlay').querySelector('.intro-actions').after(note);}
 $('continueButton').addEventListener('click',()=>beginGame(true));
 $('interactButton').addEventListener('click',interact);
 $('closeSheet').addEventListener('click',closeSheet);
@@ -428,16 +582,17 @@ function stickMove(e){
   const length=Math.hypot(x,y);if(length>1){x/=length;y/=length;}
   stick={x,y};$('joystickKnob').style.transform=`translate(calc(-50% + ${x*radius}px), calc(-50% + ${y*radius}px))`;
 }
-joystick.addEventListener('pointerdown',(e)=>{if(!started||sheetKind)return;e.preventDefault();joystickPointer=e.pointerId;joystick.setPointerCapture(e.pointerId);stickMove(e);});
+joystick.addEventListener('pointerdown',(e)=>{if(!started||sheetKind||miniGames.isOpen())return;e.preventDefault();joystickPointer=e.pointerId;joystick.setPointerCapture(e.pointerId);stickMove(e);});
 joystick.addEventListener('pointermove',(e)=>{if(e.pointerId===joystickPointer){e.preventDefault();stickMove(e);}});
 for(const name of ['pointerup','pointercancel','lostpointercapture'])joystick.addEventListener(name,(e)=>{if(e.pointerId===joystickPointer){joystickPointer=null;stick={x:0,y:0};$('joystickKnob').style.transform='translate(-50%, -50%)';}});
-$('world').addEventListener('pointerdown',(e)=>{if(!started||sheetKind||lookPointer!==null)return;e.preventDefault();lookPointer=e.pointerId;lookLast={x:e.clientX,y:e.clientY};$('world').setPointerCapture(e.pointerId);});
+$('world').addEventListener('pointerdown',(e)=>{if(!started||sheetKind||miniGames.isOpen()||lookPointer!==null)return;e.preventDefault();lookPointer=e.pointerId;lookLast={x:e.clientX,y:e.clientY};$('world').setPointerCapture(e.pointerId);});
 $('world').addEventListener('pointermove',(e)=>{if(e.pointerId!==lookPointer)return;world.look((e.clientX-lookLast.x)*settings.sensitivity,(e.clientY-lookLast.y)*settings.sensitivity);lookLast={x:e.clientX,y:e.clientY};});
 for(const name of ['pointerup','pointercancel','lostpointercapture'])$('world').addEventListener(name,(e)=>{if(e.pointerId===lookPointer)lookPointer=null;});
 window.addEventListener('keydown',(e)=>{
+  if(miniGames.isOpen())return;
   if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement?.tagName))return;
   if(e.key==='Escape'){e.preventDefault();sheetKind?closeSheet():started&&showPause();return;}
-  if(!started||sheetKind)return;
+  if(!started||sheetKind||miniGames.isOpen())return;
   const key=e.key.toLowerCase();
   if(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright','e',' '].includes(key))e.preventDefault();
   keys.add(key);if(key==='e'&&!e.repeat)interact();
@@ -451,7 +606,7 @@ window.addEventListener('contextmenu',(e)=>{if(e.target===$('world')||e.target.c
 function frame(now){
   const dt=Math.min(Math.max(0,(now-lastFrame)/1000),0.25);lastFrame=now;
   if(document.hidden){requestAnimationFrame(frame);return;}
-  if(started&&!sheetKind){
+  if(started&&!sheetKind&&!miniGames.isOpen()){
     const forward=-stick.y+(keys.has('w')||keys.has('arrowup')?1:0)-(keys.has('s')||keys.has('arrowdown')?1:0);
     const strafe=stick.x+(keys.has('d')||keys.has('arrowright')?1:0)-(keys.has('a')||keys.has('arrowleft')?1:0);
     world.move(forward,strafe,dt);
@@ -464,7 +619,7 @@ function frame(now){
     for(const id of ids)if(!previousCustomers.has(id)){sound('arrive');const c=sim.state.customers.find(c=>c.id===id);toast(`${c.name}さん ${c.quantity||1}名がご来店。テーブル${c.table}へ。`);}
     previousCustomers=ids;
     const ready=new Set(Object.entries(sim.state.jobs).filter(([,j])=>j?.ready).map(([key])=>key));
-    for(const station of ready)if(!readyStations.has(station)){sound('ready');toast(`${MENU_BY_ID[sim.state.jobs[station].menuId]?.name}ができました。受け取りましょう。`);}
+    for(const station of ready)if(!readyStations.has(station)){sound('ready');toast(`${menuInfo(sim.state.jobs[station].menuId)?.name}ができました。受け取りましょう。`);}
     readyStations=ready;
     if(sim.state.phase==='closing'&&previousPhase!=='closing')toast(`${sim.state.minute>=1080?'18時です。':''}新しいお客さまの入店を止めました。残りのお会計を済ませましょう。`);
     previousPhase=sim.state.phase;
@@ -472,13 +627,14 @@ function frame(now){
     saveAccumulator+=dt;if(saveAccumulator>8){saveAccumulator=0;save();}
   }
   const visualState=started?sim.state:{...sim.state,customers:[{id:'demo-a',table:1,status:'eating',menuId:'latte',name:'ナオ'},{id:'demo-b',table:3,status:'eating',menuId:'coffee',name:'ハル'}]};
-  world.update(sheetKind?0:dt,visualState);
+  world.update(sheetKind||miniGames.isOpen()?0:dt,visualState);
   hudAccumulator+=dt;if(hudAccumulator>0.14){hudAccumulator=0;renderHUD();}
   requestAnimationFrame(frame);
 }
 
 try {
   world=createCafeWorld({canvas:$('world'),onError:(message)=>toast(message,false)});
+  world.setMenuCatalog(sim.getMenuCatalog());
   world.setQuality(settings.quality);
   const resize=()=>world.resize(window.innerWidth,window.innerHeight);
   window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);resize();

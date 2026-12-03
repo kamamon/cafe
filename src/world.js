@@ -89,6 +89,9 @@ export function createCafeWorld({ canvas, onError } = {}) {
   let lastVisualKey = '';
   let lastEquipmentKey = '';
   let lastMenuKey = '';
+  let menuCatalog = MENU;
+  let catalogKey = '';
+  let menuDefinitions = new Map(MENU.map(item=>[item.id,item]));
 
   const mat = (color, options = {}) => {
     const { roughness, metalness, emissive, emissiveIntensity, ...portableOptions } = options;
@@ -604,19 +607,31 @@ export function createCafeWorld({ canvas, onError } = {}) {
   const menuNames = { coffee: 'Coffee', latte: 'Café latte', matcha: 'Matcha', toast: 'Toast', sandwich: 'Sandwich', cake: 'Today’s cake' };
   const menuBoard = sign([
     { text: 'KOMOREBI MENU', serif: true, size: 66, y: 0.15 },
-    ...MENU.map((item, index) => ({ text: `${menuNames[item.id] || item.name}     ¥${item.basePrice ?? item.price}`, size: 40, y: 0.33 + index * 0.11 })),
+    ...MENU.filter(item=>item.initiallyUnlocked).slice(0,6).map((item, index) => ({ text: `${menuNames[item.id] || item.name}     ¥${item.basePrice ?? item.price}`, size: 40, y: 0.33 + index * 0.11 })),
   ], 1.4, 1.5, -3.9, 2.55, -6.325, { border: false });
+  function setMenuCatalog(catalog) {
+    if (!Array.isArray(catalog)) return;
+    const nextKey = catalog.map(item=>`${item.id}:${item.name}:${item.craftProfile}:${item.type}`).join('|');
+    if (nextKey === catalogKey) return;
+    catalogKey = nextKey; menuCatalog = catalog;
+    menuDefinitions = new Map(catalog.map(item=>[item.id,item]));
+    lastMenuKey = ''; lastHand = ''; renderDirty = true;
+  }
   function syncMenuBoard() {
-    const key = MENU.map(item => `${item.id}:${state?.menu?.[item.id]?.price}:${state?.menu?.[item.id]?.enabled}:${state?.menu?.[item.id]?.unlocked}`).join('|');
+    const key = menuCatalog.map(item => `${item.id}:${state?.menu?.[item.id]?.price}:${state?.menu?.[item.id]?.enabled}:${state?.menu?.[item.id]?.unlocked}`).join('|');
     if (key === lastMenuKey) return;
     lastMenuKey = key;
-    const available = MENU.filter(item => state?.menu?.[item.id]?.unlocked !== false && state?.menu?.[item.id]?.enabled !== false);
+    const available = menuCatalog.filter(item => state?.menu?.[item.id]?.unlocked === true && state?.menu?.[item.id]?.enabled === true);
+    const displayed = available.slice(0, available.length > 6 ? 5 : 6);
     menuBoard.userData.setLines([
       { text: 'KOMOREBI MENU', serif: true, size: 66, y: 0.15 },
-      ...available.map((item, index) => ({ text: `${menuNames[item.id] || item.name}     ¥${Math.round(state?.menu?.[item.id]?.price ?? item.basePrice ?? item.price ?? 0).toLocaleString('ja-JP')}`, size: 40, y: 0.33 + index * 0.11 })),
+      ...displayed.map((item, index) => ({ text: `${Array.from(menuNames[item.id] || item.name).slice(0,13).join('')}     ¥${Math.round(state?.menu?.[item.id]?.price ?? item.basePrice ?? item.price ?? 0).toLocaleString('ja-JP')}`, size: 38, y: 0.33 + index * 0.11 })),
+      ...(available.length > 6 ? [{ text: `ほか ${available.length - displayed.length} 品・セット`, size: 34, y: 0.88 }] : []),
       ...(available.length ? [] : [{ text: 'メニュー準備中', size: 52, y: 0.55 }]),
     ]);
+    renderDirty = true;
   }
+
   for (const [x, z] of [[0.8, -3.6], [3.6, 0.3], [-2, -1.8]]) {
     cylinder(0.012, 0.012, 0.75, palette.dark, x, 3.45, z, scene, 8);
     cylinder(0.13, 0.34, 0.24, palette.terracotta, x, 2.96, z, scene, 24);
@@ -1049,16 +1064,27 @@ export function createCafeWorld({ canvas, onError } = {}) {
     }
     ovenGlow.visible = Boolean(state?.jobs?.kitchen && !state.jobs.kitchen.ready);
     const menuId = state?.hand?.menuId || '';
-    const handKey = `${menuId}:${state?.hand?.quantity || 1}`;
+    const carriedItems = state?.hand?.items?.length ? state.hand.items : [{menuId,quantity:state?.hand?.quantity || 1}];
+    const handKey = `${menuId}:${carriedItems.map(item=>`${item.menuId}:${item.quantity}`).join('|')}`;
     if (lastHand !== handKey) {
       lastHand = handKey; carried.visible = Boolean(menuId);
-      handQuantitySign.userData.setLines(`${Math.max(1, Math.floor(Number(state?.hand?.quantity) || 1))}点`);
-      const drink = ['coffee', 'latte', 'matcha'].some(word => String(menuId).includes(word));
-      heldCup.visible = drink; heldFood.visible = !drink;
-      heldCup.userData.liquid.material = menuId === 'matcha' ? palette.matcha : menuId === 'latte' ? palette.latte : palette.coffee;
-      latteArt.visible = menuId === 'latte' || menuId === 'matcha';
-      toastFood.visible = menuId === 'toast'; sandwichFood.visible = menuId === 'sandwich'; cakeFood.visible = menuId === 'cake';
+      const count = carriedItems.reduce((sum,item)=>sum+item.quantity,0);
+      handQuantitySign.userData.setLines(`${Math.max(1,count)}点`);
+      const drink = carriedItems.map(item=>menuDefinitions.get(item.menuId)).find(item=>item?.station==='coffee');
+      const food = carriedItems.map(item=>menuDefinitions.get(item.menuId)).find(item=>item?.station==='kitchen');
+      const mixed = Boolean(drink && food);
+      heldCup.visible = Boolean(drink); heldFood.visible = Boolean(food);
+      heldCup.position.set(mixed?-0.17:-0.02,0.017,-0.02); heldCup.scale.setScalar(mixed?0.85:1);
+      heldFood.position.x = mixed?0.12:0; heldFood.scale.setScalar(mixed?0.75:1);
+      const profile = drink?.craftProfile || '';
+      heldCup.userData.liquid.material = profile==='matcha'?palette.matcha:['latte','iced_latte','cappuccino','flat_white','milk','milk_tea'].includes(profile)?palette.latte:palette.coffee;
+      latteArt.visible = ['latte','cappuccino','flat_white','matcha'].includes(profile);
+      const foodProfile = food?.craftProfile || 'sandwich';
+      toastFood.visible = ['toast','french_toast'].includes(foodProfile);
+      cakeFood.visible = ['cake','yogurt'].includes(foodProfile);
+      sandwichFood.visible = !toastFood.visible && !cakeFood.visible;
     }
+
     carried.position.y = -0.5 + Math.sin(elapsed * 7) * walkAmount * 0.009;
     walkAmount *= 0.94;
     syncCamera();
@@ -1097,5 +1123,5 @@ export function createCafeWorld({ canvas, onError } = {}) {
   }
   resize(canvas.clientWidth || globalThis.innerWidth || 390, canvas.clientHeight || globalThis.innerHeight || 844);
   syncCamera();
-  return { scene, camera, renderer, rendererType, player, resize, update, move, look, getTarget, focus, setQuality, dispose };
+  return { scene, camera, renderer, rendererType, player, resize, update, move, look, getTarget, focus, setQuality, setMenuCatalog, dispose };
 }
